@@ -88,8 +88,12 @@ function AdminLoginModal({ onClose, onSuccess }) {
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ pin })
       });
-      const body = await response.json();
+      const body = await response.json().catch(() => null);
+      if (!body || typeof body !== 'object' || Array.isArray(body)) {
+        throw new Error(`The admin API returned an invalid response (HTTP ${response.status}). Make sure the latest server deployment is active.`);
+      }
       if (!response.ok) throw new Error(body.error || 'Unable to sign in as administrator.');
+      if (body.authenticated !== true) throw new Error('The admin API returned an unexpected response. Check the server deployment.');
       onSuccess();
     } catch (loginError) {
       setError(loginError.message);

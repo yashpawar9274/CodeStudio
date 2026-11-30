@@ -2,13 +2,15 @@ CREATE TABLE IF NOT EXISTS public.codestudio_subjects (
   id text PRIMARY KEY,
   name text NOT NULL,
   title text NOT NULL,
-  password_salt text NOT NULL,
-  password_hash text NOT NULL,
-  credential_source text NOT NULL,
   pdf_path text,
   pdf_filename text,
   pdf_uploaded_at timestamptz
 );
+
+ALTER TABLE public.codestudio_subjects
+  DROP COLUMN IF EXISTS password_salt,
+  DROP COLUMN IF EXISTS password_hash,
+  DROP COLUMN IF EXISTS credential_source;
 
 CREATE UNIQUE INDEX IF NOT EXISTS codestudio_subjects_name_lower_idx
   ON public.codestudio_subjects (lower(name));

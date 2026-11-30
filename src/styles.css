@@ -46,7 +46,6 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .reset-button:hover { border-color: #4a5261; color: #e4e7ed; background: #232732; }
 .login-button { border-color: #363b47; color: #d5d9e1; background: #1b1e26; }
 .login-button:hover { border-color: #4a5261; background: #232732; }
-.login-button.is-authenticated { border-color: #275541; color: #9cdbb5; background: #17241f; }
 .mobile-login { display: none !important; }
 .workspace { display: flex; flex: 1; min-height: 0; }
 .sidebar { z-index: 1; display: flex; flex: 0 0 48px; align-items: center; flex-direction: column; gap: 10px; border-right: 1px solid #242731; background: #14161d; padding: 10px 0; }
@@ -154,6 +153,16 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .button-primary { border-color: #168bd0; color: #fff; background: #087dc2; }
 .button-primary:hover:not(:disabled) { background: #118bd2; }
 .modal-footnote { display: flex; align-items: center; gap: 7px; margin-top: 21px; border-top: 1px solid #2b2e37; padding-top: 15px; color: #7e8592; font-size: 10px; }
+.journal-library-list { display: flex; flex-direction: column; gap: 7px; max-height: min(45vh, 360px); overflow: auto; }
+.journal-library-item { display: flex; align-items: center; justify-content: space-between; gap: 12px; border: 1px solid #303541; border-radius: 7px; padding: 11px 12px; color: #cbd0d9; background: #14171f; text-align: left; cursor: pointer; }
+.journal-library-item:hover:not(:disabled) { border-color: #3d82a9; background: #18212a; }
+.journal-library-item:disabled { color: #777e8a; cursor: not-allowed; }
+.journal-library-item > span:first-child { display: flex; min-width: 0; flex-direction: column; gap: 4px; }
+.journal-library-item b { color: #e2e6ed; font-size: 12px; }
+.journal-library-item small { overflow: hidden; color: #858c99; font-size: 10px; text-overflow: ellipsis; white-space: nowrap; }
+.journal-library-item > span:last-child { flex: 0 0 auto; color: #83bfe2; font-size: 10px; }
+.journal-library-item:disabled > span:last-child { color: #777e8a; }
+.journal-library-empty { margin: 0; border: 1px dashed #353a46; border-radius: 7px; padding: 18px; color: #9299a6; font-size: 11px; text-align: center; }
 @keyframes fade-in { from { opacity: 0; } to { opacity: 1; } }
 @keyframes modal-in { from { opacity: 0; transform: translateY(7px) scale(.99); } to { opacity: 1; transform: translateY(0) scale(1); } }
 
@@ -167,7 +176,6 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .journal-title h1 { margin: 0 0 5px; font-size: clamp(16px, 2vw, 20px); font-weight: 600; letter-spacing: -.4px; }
 .journal-title p { margin: 0; color: #888f9c; font: 9px var(--mono); letter-spacing: .7px; }
 .title-divider { padding: 0 4px; color: #444a55; }
-.logout-button { border-color: #343843; color: #aeb4bf; background: #191c23; }
 .pdf-viewer { display: flex; flex: 1; min-height: 0; flex-direction: column; width: min(1180px, 100%); margin: 0 auto; overflow: hidden; border: 1px solid #2c303b; border-radius: 8px; background: #171a22; box-shadow: 0 12px 40px #0003; }
 .pdf-toolbar { z-index: 1; display: flex; flex: 0 0 48px; align-items: center; justify-content: space-between; gap: 10px; border-bottom: 1px solid #2b2f3a; padding: 0 14px; background: #1a1d25; }
 .pdf-file-label { display: flex; align-items: center; gap: 8px; min-width: 170px; color: #adb3be; font: 10px var(--mono); }
@@ -221,12 +229,8 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
 .subject-action { border-color: #363b47; padding: 7px 9px; color: #c1c6d0; background: #20232b; font-size: 10px; }
 .subject-action:hover { border-color: #4e5766; color: white; background: #282c36; }
 .danger-icon:hover:not(:disabled) { color: #f29292; background: #352124; }
-.subject-password-form { grid-column: 2 / -1; display: flex; flex-direction: column; gap: 7px; border-top: 1px solid #2b2e38; padding-top: 12px; }
-.subject-password-form label, .add-subject-form label { color: #c3c8d1; font-size: 10px; font-weight: 600; }
-.password-form-row { display: flex; gap: 8px; }
-.password-form-row input, .add-subject-form input, .upload-modal input:not([type="file"]) { min-width: 0; height: 36px; border: 1px solid #383d49; border-radius: 6px; padding: 0 10px; color: #f0f2f6; background: #11131a; font-size: 11px; }
-.password-form-row input { flex: 1; }
-.password-form-row .button { font-size: 10px; }
+.add-subject-form label { color: #c3c8d1; font-size: 10px; font-weight: 600; }
+.add-subject-form input, .upload-modal input:not([type="file"]) { min-width: 0; height: 36px; border: 1px solid #383d49; border-radius: 6px; padding: 0 10px; color: #f0f2f6; background: #11131a; font-size: 11px; }
 .inline-success { display: inline-flex; align-items: center; gap: 6px; color: #8dccaa; font-size: 10px; }
 .admin-empty { border: 1px dashed #353a46; border-radius: 7px; padding: 22px; color: #9096a3; font-size: 11px; text-align: center; }
 .add-subject-section { display: grid; grid-template-columns: 39px minmax(180px, 1fr) minmax(260px, .95fr); align-items: start; gap: 12px; border: 1px solid #2d313c; border-radius: 8px; padding: 17px; background: #181b23; }
@@ -309,7 +313,6 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
   .admin-subject-card { grid-template-columns: 34px minmax(0, 1fr); gap: 9px; padding: 12px; }
   .subject-file-icon { width: 32px; height: 32px; }
   .admin-subject-actions { grid-column: 2; justify-content: flex-start; margin-top: 2px; }
-  .subject-password-form { grid-column: 2; }
   .admin-security-note { align-items: flex-start; justify-content: flex-start; line-height: 1.5; }
 }
 @media (max-width: 420px) {
@@ -322,11 +325,9 @@ button:focus-visible, a:focus-visible, input:focus-visible { outline: 2px solid 
   .editor-status span:nth-child(3), .editor-status span:nth-child(4) { display: none; }
   .journal-title h1 { max-width: 220px; font-size: 15px; }
   .journal-title p { font-size: 8px; }
-  .logout-button { padding: 7px 9px; font-size: 10px; }
   .pdf-controls .icon-button { width: 22px; }
   .zoom-label { min-width: 31px; font-size: 9px; }
   .admin-content { width: calc(100% - 24px); }
   .admin-subject-actions .subject-action { padding: 7px; }
-  .password-form-row { align-items: stretch; flex-direction: column; }
   .upload-modal { padding: 23px 19px; }
 }

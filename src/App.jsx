@@ -5,7 +5,7 @@ import * as pdfjs from 'pdfjs-dist';
 import pdfWorker from 'pdfjs-dist/build/pdf.worker.min.mjs?url';
 import {
   Check, ChevronDown, ChevronLeft, ChevronRight, Code2, Columns2,
-  Expand, FileCode2, FileText, KeyRound, LockKeyhole, LogIn, Maximize2,
+  Expand, FileCode2, FileText, KeyRound, LockKeyhole, Maximize2,
   Play, RotateCcw, Terminal, X, ZoomIn, ZoomOut
 } from 'lucide-react';
 
@@ -49,67 +49,31 @@ function printable(value) {
   }
 }
 
-function LoginModal({ onClose, onSuccess, subjects }) {
-  const [subject, setSubject] = useState('');
-  const [password, setPassword] = useState('');
-  const [error, setError] = useState('');
-  const [busy, setBusy] = useState(false);
-  const subjectRef = useRef(null);
-
-  useEffect(() => subjectRef.current?.focus(), []);
-
-  async function submit(event) {
-    event.preventDefault();
-    setError('');
-    setBusy(true);
-    try {
-      const response = await fetch('/api/login', {
-        method: 'POST',
-        credentials: 'same-origin',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ subject, password })
-      });
-      const body = await response.json();
-      if (!response.ok) throw new Error(body.error || 'Unable to sign in.');
-      onSuccess(body.subject);
-    } catch (loginError) {
-      setError(loginError.message);
-    } finally {
-      setBusy(false);
-    }
-  }
-
+function JournalLibraryModal({ onClose, onSelect, subjects }) {
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
-      <section className="login-modal" role="dialog" aria-modal="true" aria-labelledby="login-title">
-        <button className="icon-button modal-close" type="button" onClick={onClose} aria-label="Close login">
-          <X size={17} />
-        </button>
-        <div className="modal-icon"><LockKeyhole size={20} /></div>
-        <div className="eyebrow">SUBJECT ACCESS</div>
-        <h2 id="login-title">Welcome back</h2>
-        <p className="modal-description">Enter the name and password for the journal you want to open.</p>
-        <form onSubmit={submit}>
-          <label htmlFor="subject">Subject name</label>
-          <input ref={subjectRef} id="subject" list="login-subjects" autoComplete="username" value={subject} onChange={(event) => setSubject(event.target.value)} placeholder="e.g. SDN" required />
-          <datalist id="login-subjects">{subjects.map((item) => <option value={item.name} key={item.id} />)}</datalist>
-          <label htmlFor="password">Password</label>
-          <input id="password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Enter your password" required />
-          <div className="form-error" aria-live="polite">{error}</div>
-          <div className="modal-actions">
-            <button type="button" className="button button-quiet" onClick={onClose}>Cancel</button>
-            <button type="submit" className="button button-primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <LogIn size={15} /></button>
-          </div>
-        </form>
-        <div className="modal-footnote"><LockKeyhole size={12} /> Each subject has separate sign-in credentials.</div>
+      <section className="login-modal journal-library-modal" role="dialog" aria-modal="true" aria-labelledby="library-title">
+        <button className="icon-button modal-close" type="button" onClick={onClose} aria-label="Close journal library"><X size={17} /></button>
+        <div className="modal-icon"><FileText size={20} /></div>
+        <div className="eyebrow">PUBLIC JOURNAL LIBRARY</div>
+        <h2 id="library-title">Browse journals</h2>
+        <p className="modal-description">These PDFs are public and can be opened by anyone.</p>
+        <div className="journal-library-list">
+          {subjects.length === 0 && <p className="journal-library-empty">No journals are available yet.</p>}
+          {subjects.map((subject) => (
+            <button className="journal-library-item" key={subject.id} disabled={!subject.hasPdf} onClick={() => onSelect(subject)}>
+              <span><b>{subject.name}</b><small>{subject.title}</small></span>
+              <span>{subject.hasPdf ? 'Open PDF' : 'Not published'}</span>
+            </button>
+          ))}
+        </div>
       </section>
     </div>
   );
 }
 
 function AdminLoginModal({ onClose, onSuccess }) {
-  const [email, setEmail] = useState('');
-  const [password, setPassword] = useState('');
+  const [pin, setPin] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -122,7 +86,7 @@ function AdminLoginModal({ onClose, onSuccess }) {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ email, password })
+        body: JSON.stringify({ pin })
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || 'Unable to sign in as administrator.');
@@ -141,22 +105,20 @@ function AdminLoginModal({ onClose, onSuccess }) {
         <div className="modal-icon"><KeyRound size={20} /></div>
         <div className="eyebrow">ADMIN ACCESS</div>
         <h2 id="admin-login-title">Administrator sign in</h2>
-        <p className="modal-description">Authenticate to manage subject accounts and private PDF journals.</p>
+        <p className="modal-description">Enter the administrator PIN to publish public PDF journals.</p>
         <form onSubmit={submit}>
-          <label htmlFor="admin-email">Admin email</label>
-          <input id="admin-email" type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Administrator email" required />
-          <label htmlFor="admin-password">Admin password</label>
-          <input id="admin-password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Administrator password" required />
+          <label htmlFor="admin-pin">Admin PIN</label>
+          <input id="admin-pin" type="password" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6-digit PIN" required />
           <div className="form-error" aria-live="polite">{error}</div>
-          <div className="modal-actions"><button type="button" className="button button-quiet" onClick={onClose}>Cancel</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <LogIn size={15} /></button></div>
+          <div className="modal-actions"><button type="button" className="button button-quiet" onClick={onClose}>Cancel</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? 'Checking…' : 'Continue'} <KeyRound size={15} /></button></div>
         </form>
-        <div className="modal-footnote"><LockKeyhole size={12} /> Administrator credentials are verified with Supabase Auth.</div>
+        <div className="modal-footnote"><LockKeyhole size={12} /> The PIN is verified on the server.</div>
       </section>
     </div>
   );
 }
 
-function JournalViewer({ subject, onBack, onLogout }) {
+function JournalViewer({ subject, onBack }) {
   const canvasRef = useRef(null);
   const renderTask = useRef(null);
   const pdfRef = useRef(null);
@@ -175,7 +137,7 @@ function JournalViewer({ subject, onBack, onLogout }) {
     async function loadPdf() {
       try {
         if (!subject?.hasPdf) {
-          setError('This subject does not have a PDF journal yet. Ask an administrator to upload one.');
+          setError('This journal does not have a PDF yet. Ask an administrator to upload one.');
           setBusy(false);
           return;
         }
@@ -265,10 +227,9 @@ function JournalViewer({ subject, onBack, onLogout }) {
     <main className="journal-screen">
       <div className="journal-heading">
         <div className="journal-title-wrap">
-          <button className="button button-quiet back-button" onClick={onBack}><ChevronLeft size={16} /> Back to editor</button>
-          <div className="journal-title"><div className="pdf-badge"><FileText size={17} /></div><div><h1>{subject?.title || subject?.name || 'Subject journal'}</h1><p>{subject?.name?.toUpperCase() || 'JOURNAL'} <span className="title-divider">/</span> Private document</p></div></div>
+          <button className="button button-quiet back-button" onClick={onBack}><ChevronLeft size={16} /> Back to public library</button>
+          <div className="journal-title"><div className="pdf-badge"><FileText size={17} /></div><div><h1>{subject?.title || subject?.name || 'Journal'}</h1><p>{subject?.name?.toUpperCase() || 'JOURNAL'} <span className="title-divider">/</span> Public document</p></div></div>
         </div>
-        <button className="button button-quiet logout-button" onClick={onLogout}>Sign out</button>
       </div>
       <section className={`pdf-viewer ${fullscreen ? 'is-fullscreen' : ''}`} ref={viewerRef}>
         <div className="pdf-toolbar">
@@ -290,7 +251,7 @@ function JournalViewer({ subject, onBack, onLogout }) {
           <canvas ref={canvasRef} className={busy || error ? 'canvas-hidden' : ''} aria-label={`Journal page ${page}`} />
         </div>
       </section>
-      <p className="journal-note"><LockKeyhole size={12} /> This journal is served through your authenticated session.</p>
+      <p className="journal-note"><LockKeyhole size={12} /> This journal is public; anyone can open or download it.</p>
     </main>
   );
 }
@@ -305,9 +266,8 @@ export default function App() {
   const [editorPercent, setEditorPercent] = useState(52);
   const [subjects, setSubjects] = useState([]);
   const [currentSubject, setCurrentSubject] = useState(null);
-  const [authenticated, setAuthenticated] = useState(false);
   const [adminAuthenticated, setAdminAuthenticated] = useState(false);
-  const [loginOpen, setLoginOpen] = useState(false);
+  const [libraryOpen, setLibraryOpen] = useState(false);
   const [showAdmin, setShowAdmin] = useState(() => window.location.pathname.replace(/\/+$/, '') === '/admin');
   const [adminLoginOpen, setAdminLoginOpen] = useState(() => window.location.pathname.replace(/\/+$/, '') === '/admin');
   const [showJournal, setShowJournal] = useState(false);
@@ -338,13 +298,10 @@ export default function App() {
       })
       .then(([subjectsData, sessionData]) => {
         setSubjects(subjectsData.subjects);
-        setAuthenticated(sessionData.authenticated === true);
-        setCurrentSubject(sessionData.subject || null);
         setAdminAuthenticated(sessionData.adminAuthenticated === true);
-        if (window.location.pathname.replace(/\/+$/, '') === '/admin') {
-          setShowAdmin(true);
-          if (sessionData.adminAuthenticated !== true) setAdminLoginOpen(true);
-        }
+        const adminRoute = window.location.pathname.replace(/\/+$/, '') === '/admin';
+        setShowAdmin(adminRoute);
+        setAdminLoginOpen(adminRoute && sessionData.adminAuthenticated !== true);
       })
       .catch((error) => setWorkspaceError(error.message));
   }, []);
@@ -449,11 +406,8 @@ export default function App() {
     try {
       const response = await fetch('/api/logout', { method: 'POST', credentials: 'same-origin' });
       if (!response.ok) throw new Error('Could not sign out.');
-      setAuthenticated(false);
-      setCurrentSubject(null);
       setAdminAuthenticated(false);
       setShowAdmin(false);
-      setShowJournal(false);
       if (window.location.pathname.replace(/\/+$/, '') === '/admin') window.history.pushState({}, '', '/');
     } catch (error) {
       setWorkspaceError(error.message);
@@ -469,8 +423,8 @@ export default function App() {
   if (showAdmin && adminAuthenticated) {
     return <AdminPanel onBack={leaveAdmin} onLogout={logout} onSubjectsChange={setSubjects} />;
   }
-  if (showJournal && authenticated && currentSubject) {
-    return <JournalViewer subject={currentSubject} onBack={() => setShowJournal(false)} onLogout={logout} />;
+  if (showJournal && currentSubject) {
+    return <JournalViewer subject={currentSubject} onBack={() => { setShowJournal(false); setLibraryOpen(true); }} />;
   }
 
   const currentTab = tabs.find((tab) => tab.id === activeTab);
@@ -490,10 +444,10 @@ export default function App() {
         <div className="top-actions">
           <button className="button reset-button" onClick={resetCode} aria-label="Reset Code"><RotateCcw size={14} /><span>Reset</span></button>
           <button className="button button-run" onClick={runCode}><Play size={14} fill="currentColor" /> <span>Run</span><kbd>Ctrl ↵</kbd></button>
-          <button className={`button login-button ${authenticated ? 'is-authenticated' : ''}`} onClick={() => authenticated ? setShowJournal(true) : setLoginOpen(true)} title={authenticated ? `Open ${currentSubject?.name} journal` : 'Sign in to a subject journal'}>
-            {authenticated ? <Check size={15} /> : <LockKeyhole size={14} />}<span>{authenticated ? currentSubject?.name : 'Login'}</span>
+          <button className="button login-button" onClick={() => setLibraryOpen(true)} title="Browse the public journal library">
+            <FileText size={14} /><span>Journals</span>
           </button>
-          <button className="mobile-login icon-button" onClick={() => authenticated ? setShowJournal(true) : setLoginOpen(true)} aria-label={authenticated ? `Open ${currentSubject?.name} journal` : 'Login'}><LockKeyhole size={16} /></button>
+          <button className="mobile-login icon-button" onClick={() => setLibraryOpen(true)} aria-label="Browse public journals"><FileText size={16} /></button>
         </div>
       </header>
 
@@ -565,7 +519,7 @@ export default function App() {
         </main>
       </div>
       <footer className="statusbar"><div><span className="status-branch">⌘</span><span>main</span><span><Check size={12} /> 0 errors</span></div><div><span>CodeStudio Workspace</span><span className="status-blue">●</span><span>UTF-8</span><span>© Ready</span></div></footer>
-      {loginOpen && <LoginModal subjects={subjects} onClose={() => setLoginOpen(false)} onSuccess={(subject) => { setAuthenticated(true); setCurrentSubject(subject); setLoginOpen(false); setShowJournal(true); }} />}
+      {libraryOpen && <JournalLibraryModal subjects={subjects} onClose={() => setLibraryOpen(false)} onSelect={(subject) => { setCurrentSubject(subject); setLibraryOpen(false); setShowJournal(true); }} />}
       {adminLoginOpen && <AdminLoginModal onClose={leaveAdmin} onSuccess={() => { setAdminAuthenticated(true); setAdminLoginOpen(false); setShowAdmin(true); }} />}
     </div>
   );

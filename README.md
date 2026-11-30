@@ -1,18 +1,18 @@
 # CodeStudio
 
-**A focused workspace for writing HTML, CSS, and JavaScript, previewing the result, and reading private subject journals.**
+**A focused workspace for writing HTML, CSS, and JavaScript, previewing the result, and browsing public PDF journals.**
 
-CodeStudio combines a browser-based Monaco editor with a sandboxed preview, JavaScript console, and a password-protected PDF library. Administrators can manage subjects and journals at `/admin`; there is no public admin button in the editor.
+CodeStudio combines a browser-based Monaco editor with a sandboxed preview, JavaScript console, and public PDF library. Administrators manage journals at `/admin`; there is no public admin button in the editor.
 
-> **Storage and deployment note:** subject accounts and login-attempt counters use Supabase Postgres, and administrator credentials are verified with Supabase Auth. Vercel stores PDFs in private Vercel Blob storage and uses signed stateless sessions; local development stores uploaded PDFs on disk. Configure Supabase and production secrets before deploying; see [Vercel deployment](#vercel-deployment).
+> **Storage and deployment note:** journal metadata and PIN login-attempt counters use Supabase Postgres. PDFs are committed to the public GitHub repository, so anyone can read them and older versions may remain in Git history after replacement or deletion. The admin PIN, GitHub token, and Supabase service-role key are server-only secrets.
 
 ## What you can do
 
 - Edit `index.html`, `styles.css`, and `script.js` in Monaco Editor.
 - Run code in an iframe sandbox, inspect JavaScript logs and errors, and resize the editor/preview split.
 - Keep editor contents in the current browser with automatic local-storage saving.
-- Sign in to a subject journal and view its PDF with page navigation, zoom, and fullscreen controls.
-- Add subjects, change their passwords, upload or replace PDFs using a file picker or drag-and-drop, and remove PDFs from the administrator area.
+- Browse the public journal library and view PDFs with page navigation, zoom, and fullscreen controls.
+- Add journals and upload, replace, or remove their public PDFs from the administrator area.
 - Use the editor on desktop or mobile. On narrow screens, switch between the editor, preview, and console.
 
 ## Start locally
@@ -31,18 +31,18 @@ CodeStudio combines a browser-based Monaco editor with a sandboxed preview, Java
    npm install
    ```
 
-3. Create a Supabase project for development, run [`supabase/schema.sql`](./supabase/schema.sql) in its SQL Editor, and create the administrator user under **Authentication → Users**.
-4. Copy `.env.example` to `.env` and set `SUPABASE_URL`, `SUPABASE_ANON_KEY`, `SUPABASE_SERVICE_ROLE_KEY`, and `SUPABASE_ADMIN_EMAIL`. The service-role key must remain server-only.
-5. Start the frontend and API:
+3. Create a Supabase project and run [`supabase/schema.sql`](./supabase/schema.sql) in its SQL Editor. The schema migration removes the obsolete subject-password columns.
+4. Create a GitHub token with **Contents: read and write** permission for the public repository used to host PDFs.
+5. Copy `.env.example` to `.env` and set `SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `ADMIN_PIN`, and `GITHUB_TOKEN`. Keep all of these server-side. Set `ADMIN_PIN=123456` if you want to use the requested PIN.
+6. Start the frontend and API:
 
    ```sh
    npm run dev
    ```
 
-6. Open the Vite URL shown in the terminal, usually `http://localhost:5173`.
+7. Open the Vite URL shown in the terminal, usually `http://localhost:5173`.
 
-The development server serves the React interface; Express serves the API on port `3000`. Vite forwards `/api` requests to Express.
-If `private/data/subjects.json` exists from an earlier local version and the Supabase subjects table is empty, the Express API imports its subject credentials and local PDF references once; the original file is left untouched.
+The development server serves the React interface; Express serves the API on port `3000`. Vite forwards `/api` requests to Express. If a legacy `private/data/subjects.json` exists and the Supabase subjects table is empty, the Express API imports journal names only; old credentials and local PDF references are not retained. Upload the PDFs again to publish them.
 
 ## Using the editor
 
@@ -55,14 +55,14 @@ If `private/data/subjects.json` exists from an earlier local version and the Sup
 
 The preview iframe allows scripts to run but does not grant same-origin access to the application. Do not paste code you do not trust into any online editor.
 
-## Opening a subject journal
+## Opening a public journal
 
-1. Select **Login** in the editor header.
-2. Enter a subject name and its password. Subject names are case-insensitive.
-3. The subject's PDF opens in the built-in viewer. Use the page arrows, zoom controls, and fullscreen button as needed.
-4. Select **Back to editor** to return without losing the editor contents.
+1. Select **Journals** in the editor header.
+2. Select a published journal to open it. Unpublished entries are listed but cannot be opened.
+3. Use page navigation, zoom, and fullscreen controls in the PDF viewer.
+4. Select **Back to public library** to return. The PDFs are public and do not require a login.
 
-The starter subjects are **SDN**, **NoSQL**, and **ASIP**. Their development-only credentials are listed below. Change them before deployment.
+The starter journals are **SDN**, **NoSQL**, and **ASIP**.
 
 ## Administrator area
 
@@ -71,27 +71,14 @@ Open the administrator URL directly; there is intentionally no admin button in t
 - Local development: `http://localhost:5173/admin`
 - Production: `https://your-domain.example/admin`
 
-Sign in using the email and password of the Supabase Auth user whose email matches `SUPABASE_ADMIN_EMAIL`. From the admin area you can:
+Sign in using the six-digit `ADMIN_PIN` configured in the server environment. The requested value is `123456`; configure it privately rather than hardcoding it or publishing it in this repository. From the admin area you can:
 
-1. **Upload PDF** — enter an existing subject name and choose a PDF, or drag a PDF into the drop area.
-2. **Replace a PDF** — use the subject's Replace action, or upload another PDF for that subject.
-3. **Delete a PDF** — use the subject's delete action and confirm.
-4. **Add a subject** — enter a subject name and a password of at least 8 characters. Its PDF can then be uploaded.
-5. **Change a subject password** — select the key icon on that subject.
+1. **Upload PDF** — choose a journal and select a PDF, or drag a PDF into the drop area.
+2. **Replace a PDF** — use the journal's Replace action. The latest file is updated in the repository.
+3. **Delete a PDF** — remove the current file from the repository's latest branch tree.
+4. **Add a journal** — enter a journal name and upload its PDF.
 
-Uploads must have a `.pdf` filename and a valid PDF signature. Files are limited to **25 MB**. New subjects and uploaded journals take effect without editing or rebuilding the source code.
-
-## Local sign-in defaults
-
-These subject passwords are convenience credentials for a local development instance, not production credentials:
-
-| Account | Subject / username | Development password |
-| --- | --- | --- |
-| Subject | SDN | `1234` |
-| Subject | NoSQL | `1234` |
-| Subject | ASIP | `12345` |
-
-Set the subject values in `.env` to override these defaults. Administrator access uses the Supabase Auth user configured for `SUPABASE_ADMIN_EMAIL`; there is no built-in administrator password. New subjects use the password entered by an administrator. Subject passwords are stored as salted scrypt hashes in Supabase Postgres.
+Uploads must have a `.pdf` filename and a valid PDF signature. Files are limited to **25 MB**. New journals and uploaded PDFs take effect without rebuilding the app. Replacement and deletion do not erase older PDF versions from the Git commit history.
 
 ## Production environment
 
@@ -102,12 +89,11 @@ Create production environment variables on the server. Do not commit `.env` or u
 | `NODE_ENV` | Yes | Set to `production` to enable secure cookies and production checks. |
 | `SESSION_SECRET` | Yes | Random secret of at least 32 characters for signing sessions. |
 | `SUPABASE_URL` | Yes | Supabase project URL. |
-| `SUPABASE_ANON_KEY` | Yes | Supabase anon key, used server-side for administrator sign-in. |
-| `SUPABASE_SERVICE_ROLE_KEY` | Yes | Server-only key used to access the private application tables. Never expose it to the browser. |
-| `SUPABASE_ADMIN_EMAIL` | Yes | Email of the administrator user created in Supabase Auth. |
-| `SDN_PASSWORD` | Yes | Initial SDN subject password. |
-| `NOSQL_PASSWORD` | Yes | Initial NoSQL subject password. |
-| `ASIP_PASSWORD` | Yes | Initial ASIP subject password. |
+| `SUPABASE_SERVICE_ROLE_KEY` | Yes | Server-only key used to access application tables. Never expose it to the browser. |
+| `ADMIN_PIN` | Yes | Six-digit admin PIN; set privately (for example `123456`). |
+| `GITHUB_TOKEN` | Yes | Server-only token with Contents read/write permission for the repository. |
+| `GITHUB_REPOSITORY` | No | Public repository that stores the PDFs; defaults to `yashpawar9274/CodeStudio`. |
+| `GITHUB_BRANCH` | No | Branch where PDFs are committed; defaults to `main`. |
 | `PORT` | Optional | HTTP port; defaults to `3000`. |
 | `TRUST_PROXY` | Optional | Number of trusted reverse-proxy hops when HTTPS terminates upstream. |
 
@@ -119,51 +105,51 @@ npm run build
 npm start
 ```
 
-Use HTTPS. The local Express backend uses its default in-memory session store and local disk; keep it on a persistent Node service if using that backend in production.
+Use HTTPS. The local Express backend uses its default in-memory session store; keep it on a persistent Node service if using that backend in production.
 
 ## Vercel deployment
 
-The repository includes Vercel configuration for the Vite frontend and serverless API. The API stores subject accounts and failed-login counters in Supabase Postgres, verifies administrator credentials with Supabase Auth, stores PDF files in a **private** Vercel Blob store, and keeps session claims in a signed, HTTP-only cookie. Browser uploads go directly to Blob using a short-lived, size-limited presigned upload; the API verifies the PDF signature before making it available to a subject.
+The repository includes Vercel configuration for the Vite frontend and serverless API. The API stores journal metadata and failed PIN attempts in Supabase Postgres and keeps admin session claims in a signed, HTTP-only cookie. PDFs are committed to GitHub. Vercel Blob is used only as temporary staging for browser uploads that exceed the serverless request limit; the API validates the PDF and then copies it to GitHub.
 
 ### One-time Vercel setup
 
 1. Import the GitHub repository into Vercel. The checked-in `vercel.json` selects Vite, builds with `npm run build`, publishes `dist/`, and routes `/admin` to the app shell.
-2. Create a Supabase project and run [`supabase/schema.sql`](./supabase/schema.sql) in its SQL Editor. Create an administrator user under **Authentication → Users** and confirm its email.
-3. Create and connect a **private** Vercel Blob store. Do not use a public Blob store for subject journals. The connected store supplies `BLOB_STORE_ID` and Vercel's short-lived OIDC credentials to the serverless API.
-4. Add these production secrets in Vercel Project Settings → Environment Variables:
+2. Create a Supabase project and run [`supabase/schema.sql`](./supabase/schema.sql) in its SQL Editor.
+3. Create a GitHub token with **Contents: read and write** permission for the public repository used for PDF storage.
+4. Connect a Vercel Blob store for temporary upload staging. It is not the permanent PDF store.
+5. Add these production secrets in Vercel Project Settings → Environment Variables:
    - `SESSION_SECRET`: a unique random value of at least 32 characters.
-   - `SUPABASE_URL`, `SUPABASE_ANON_KEY`, and `SUPABASE_SERVICE_ROLE_KEY`: Supabase project credentials. Add the service-role key only as a server environment variable; do not prefix it with `VITE_`.
-   - `SUPABASE_ADMIN_EMAIL`: the exact email for the Supabase Auth administrator user.
-   - `SDN_PASSWORD`, `NOSQL_PASSWORD`, and `ASIP_PASSWORD`: unique initial passwords of at least 12 characters for the seeded subjects.
-5. Deploy. The first API request seeds SDN, NoSQL, and ASIP if they are not already present. Open `https://your-domain.example/admin`, sign in with the Supabase Auth administrator, and upload each journal. The starter PDFs are deliberately not shipped in the public Git repository or Vercel deployment.
-6. Change the initial subject passwords from the admin area if needed. Keep production credentials and private Blob URLs out of source control and logs.
+   - `SUPABASE_URL` and `SUPABASE_SERVICE_ROLE_KEY`: Supabase project credentials. Keep the service-role key server-only and do not prefix it with `VITE_`.
+   - `ADMIN_PIN`: a six-digit PIN, set privately (for example `123456`).
+   - `GITHUB_TOKEN`: token with Contents read/write access to the target repository.
+   - Optionally set `GITHUB_REPOSITORY` and `GITHUB_BRANCH` if not using the defaults.
+6. Deploy. The first API request seeds SDN, NoSQL, and ASIP if they are not already present. Open `https://your-domain.example/admin`, enter the admin PIN, and upload the PDFs.
 
-The SQL schema must be applied once to the Supabase project before the API is used. Vercel serverless uploads larger than 4.5 MB use the direct-to-Blob flow, while the local Express backend continues to accept multipart uploads up to 25 MB.
+The SQL schema must be applied to the Supabase project before the API is used. Vercel uploads use temporary Blob staging to work around serverless request limits; the local Express backend accepts multipart uploads up to 25 MB.
 
-For local development, the `npm run dev` workflow uses the Express server, Supabase for subject accounts and administrator authentication, and local folders for PDF uploads. Use a separate Supabase project for local development and production because their PDF files use different storage backends. To test the Vercel Blob integration locally, connect Vercel Development environments for Blob, pull the environment values with `vercel env pull`, then use `vercel dev`. Never copy production secrets into a public `.env` file.
+For local development, `npm run dev` uses Express, Supabase for journal metadata, and GitHub for PDF storage. To test Vercel Blob upload staging locally, connect the Vercel development Blob store, pull environment values with `vercel env pull`, and use `vercel dev`. Never copy production secrets into a public `.env` file.
 
 ## Data and privacy
 
-- The local Express backend writes uploads to `private/uploads/`; subject credentials and PDF metadata are stored in Supabase Postgres.
-- The Vercel backend stores subject credentials and PDF metadata in Supabase Postgres and PDF bytes in private Vercel Blob storage.
-- Those folders, `.env`, and `dist/` are excluded from Git. The supplied PDFs are intentionally **not included in the public repository**; an administrator uploads them through `/admin` after connecting private storage.
-- The PDF API requires an authenticated session for that subject. Upload, replace, password-management, and PDF-delete endpoints require an authenticated administrator session.
-- Failed subject and administrator sign-in attempts are rate-limited.
-- Use a persistent session store, HTTPS, strong unique passwords, and backups appropriate to your deployment.
+- Supabase stores journal names and metadata plus failed admin-PIN attempt counters. Subject accounts and subject authentication are not used.
+- PDF files are stored in `public/journals/{id}.pdf` in the configured public GitHub repository. Do not upload documents that should remain private.
+- Upload and delete endpoints require an admin session; PDF viewing is public. Replacing or deleting the current file does not erase it from prior Git commits.
+- `.env` and `dist/` are excluded from Git. Keep the admin PIN, GitHub token, and Supabase service-role key private.
+- Failed admin PIN attempts are rate-limited. Use HTTPS and a strong unique session secret.
 
 ## Project structure
 
 ```text
 src/
-  App.jsx          Editor, subject login, PDF viewer, and app routing
-  AdminPanel.jsx   Authenticated subject and PDF management interface
+  App.jsx          Editor, public journal library, PDF viewer, and app routing
+  AdminPanel.jsx   PIN-protected journal and PDF management interface
   styles.css       Responsive dark interface
-server.js          Express API, sessions, authentication, and private PDF storage
-supabase.js        Server-only Supabase database and Auth clients
+server.js          Express API, admin sessions, and GitHub PDF storage
+supabase.js        Server-only Supabase database client
 api/
   [...path].js     Vercel API function route
-vercel-api.js      Supabase, private Blob, signed sessions, and Vercel API handlers
-private/uploads/   Administrator PDF uploads (ignored by Git)
+vercel-api.js      Supabase, temporary Blob staging, and signed admin sessions
+public/journals/   Public PDF journals in the configured GitHub repository
 supabase/
   schema.sql       Supabase tables, row-level security, and login-rate-limit function
 ```

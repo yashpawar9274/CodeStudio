@@ -108,7 +108,7 @@ function LoginModal({ onClose, onSuccess, subjects }) {
 }
 
 function AdminLoginModal({ onClose, onSuccess }) {
-  const [username, setUsername] = useState('');
+  const [email, setEmail] = useState('');
   const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
@@ -122,7 +122,7 @@ function AdminLoginModal({ onClose, onSuccess }) {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ username, password })
+        body: JSON.stringify({ email, password })
       });
       const body = await response.json();
       if (!response.ok) throw new Error(body.error || 'Unable to sign in as administrator.');
@@ -143,14 +143,14 @@ function AdminLoginModal({ onClose, onSuccess }) {
         <h2 id="admin-login-title">Administrator sign in</h2>
         <p className="modal-description">Authenticate to manage subject accounts and private PDF journals.</p>
         <form onSubmit={submit}>
-          <label htmlFor="admin-username">Admin username</label>
-          <input id="admin-username" autoComplete="username" value={username} onChange={(event) => setUsername(event.target.value)} placeholder="Administrator username" required />
+          <label htmlFor="admin-email">Admin email</label>
+          <input id="admin-email" type="email" autoComplete="username" value={email} onChange={(event) => setEmail(event.target.value)} placeholder="Administrator email" required />
           <label htmlFor="admin-password">Admin password</label>
           <input id="admin-password" type="password" autoComplete="current-password" value={password} onChange={(event) => setPassword(event.target.value)} placeholder="Administrator password" required />
           <div className="form-error" aria-live="polite">{error}</div>
           <div className="modal-actions"><button type="button" className="button button-quiet" onClick={onClose}>Cancel</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <LogIn size={15} /></button></div>
         </form>
-        <div className="modal-footnote"><LockKeyhole size={12} /> Administrator credentials are checked by the server.</div>
+        <div className="modal-footnote"><LockKeyhole size={12} /> Administrator credentials are verified with Supabase Auth.</div>
       </section>
     </div>
   );

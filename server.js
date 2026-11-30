@@ -8,27 +8,28 @@ import session from 'express-session';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import multer from 'multer';
+import {
+  createSupabaseAuthClient, getSupabaseAdminEmail, getSupabaseDatabase, querySupabase, subjectsTable
+} from './supabase.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
 const port = Number(process.env.PORT || 3000);
 const isProduction = process.env.NODE_ENV === 'production';
 const privatePath = path.join(root, 'private');
-const suppliedPdfPath = path.join(privatePath, 'pdfs');
 const uploadsPath = path.join(privatePath, 'uploads');
-const dataPath = path.join(privatePath, 'data');
-const subjectsFile = path.join(dataPath, 'subjects.json');
+const suppliedPdfPath = path.join(privatePath, 'pdfs');
+const legacySubjectsFile = path.join(privatePath, 'data', 'subjects.json');
 const clientPath = path.join(root, 'dist');
 const maxPdfSize = 25 * 1024 * 1024;
 const seedSubjects = [
-  { id: 'sdn', name: 'SDN', title: 'Software Defined Networking', pdfFile: 'sdn.pdf', pdfLocation: 'pdfs', pdfOriginalName: 'sdn.pdf' },
-  { id: 'nosql', name: 'NoSQL', title: 'NoSQL Technologies', pdfFile: 'nosql.pdf', pdfLocation: 'pdfs', pdfOriginalName: 'nosql.pdf' },
-  { id: 'asip', name: 'ASIP', title: 'Applied Signal & Image Processing', pdfFile: 'asip.pdf', pdfLocation: 'pdfs', pdfOriginalName: 'asip.pdf' }
+  { id: 'sdn', name: 'SDN', title: 'Software Defined Networking' },
+  { id: 'nosql', name: 'NoSQL', title: 'NoSQL Technologies' },
+  { id: 'asip', name: 'ASIP', title: 'Applied Signal & Image Processing' }
 ];
 const devSubjectPasswords = { SDN: '1234', NoSQL: '1234', ASIP: '12345' };
 
 fs.mkdirSync(uploadsPath, { recursive: true });
-fs.mkdirSync(dataPath, { recursive: true });
 
 if (process.env.TRUST_PROXY) {
   const proxyHops = Number(process.env.TRUST_PROXY);
@@ -41,7 +42,8 @@ if (isProduction) {
   if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) {
     throw new Error('Production requires a SESSION_SECRET of at least 32 characters.');
   }
-  for (const name of ['SDN_PASSWORD', 'NOSQL_PASSWORD', 'ASIP_PASSWORD', 'ADMIN_PASSWORD', 'ADMIN_USERNAME']) {
+  for (const name of ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_ADMIN_EMAIL',
+    'SDN_PASSWORD', 'NOSQL_PASSWORD', 'ASIP_PASSWORD']) {
     if (!process.env[name]) throw new Error(`Production requires ${name} to be configured.`);
   }
 }
@@ -55,99 +57,108 @@ function hashPassword(password, salt = crypto.randomBytes(16)) {
 
 function verifyPassword(password, user) {
   if (typeof password !== 'string' || password.length === 0 || password.length > 1024) return false;
-  const salt = Buffer.from(user.passwordSalt, 'hex');
-  const expected = Buffer.from(user.passwordHash, 'hex');
+  const salt = Buffer.from(user.password_salt, 'hex');
+  const expected = Buffer.from(user.password_hash, 'hex');
   if (salt.length !== 16 || expected.length !== 64) return false;
   const attempt = crypto.scryptSync(password, salt, expected.length);
   return crypto.timingSafeEqual(expected, attempt);
 }
 
-function saveSubjects() {
-  const temporary = `${subjectsFile}.${process.pid}.tmp`;
-  fs.writeFileSync(temporary, JSON.stringify({ version: 1, subjects }, null, 2), { mode: 0o600 });
-  fs.renameSync(temporary, subjectsFile);
-}
+let databaseReady;
 
-function createSeedSubjects() {
-  return seedSubjects.map((subject) => {
-    const envName = `${subject.name.toUpperCase()}_PASSWORD`;
-    const configuredPassword = process.env[envName];
-    const password = configuredPassword || devSubjectPasswords[subject.name];
-    return {
-      ...subject,
-      pdfUploadedAt: null,
-      credentialSource: configuredPassword ? 'environment' : 'development-default',
-      ...hashPassword(password)
-    };
-  });
+async function ensureDatabase() {
+  const database = getSupabaseDatabase();
+  if (!databaseReady) {
+    databaseReady = (async () => {
+      const existing = await querySupabase(database.from(subjectsTable).select('id').limit(1));
+      if (existing.length === 0 && fs.existsSync(legacySubjectsFile)) {
+        const stored = JSON.parse(fs.readFileSync(legacySubjectsFile, 'utf8'));
+        if (stored?.version !== 1 || !Array.isArray(stored.subjects)) {
+          throw new Error(`Invalid subject store format at ${legacySubjectsFile}.`);
+        }
+        const migrated = stored.subjects.map((subject) => {
+          if (!subject.id || !subject.name || !subject.passwordSalt || !subject.passwordHash) {
+            throw new Error(`Invalid subject record in ${legacySubjectsFile}.`);
+          }
+          let pdfPath = null;
+          if (subject.pdfFile) {
+            if (!['pdfs', 'uploads'].includes(subject.pdfLocation) || path.basename(subject.pdfFile) !== subject.pdfFile) {
+              throw new Error(`Invalid PDF path in subject record in ${legacySubjectsFile}.`);
+            }
+            pdfPath = `${subject.pdfLocation}/${subject.pdfFile}`;
+          }
+          return {
+            id: subject.id,
+            name: subject.name,
+            title: subject.title || subject.name,
+            password_salt: subject.passwordSalt,
+            password_hash: subject.passwordHash,
+            credential_source: subject.credentialSource || 'development-default',
+            pdf_path: pdfPath,
+            pdf_filename: pdfPath ? subject.pdfOriginalName || subject.pdfFile : null,
+            pdf_uploaded_at: pdfPath ? subject.pdfUploadedAt : null
+          };
+        });
+        if (migrated.length) {
+          await querySupabase(database.from(subjectsTable).upsert(migrated, { onConflict: 'id', ignoreDuplicates: true }));
+        }
+      }
+      const seeds = seedSubjects.map((subject) => {
+        const envName = `${subject.name.toUpperCase()}_PASSWORD`;
+        const configuredPassword = process.env[envName];
+        const password = configuredPassword || devSubjectPasswords[subject.name];
+        const credentials = hashPassword(password);
+        return {
+          ...subject,
+          password_salt: credentials.passwordSalt,
+          password_hash: credentials.passwordHash,
+          credential_source: configuredPassword ? 'environment' : 'development-default'
+        };
+      });
+      await querySupabase(database.from(subjectsTable).upsert(seeds, { onConflict: 'id', ignoreDuplicates: true }));
+    })().catch((error) => {
+      databaseReady = null;
+      throw error;
+    });
+  }
+  await databaseReady;
 }
-
-function readSubjects() {
-  if (!fs.existsSync(subjectsFile)) {
-    const initial = createSeedSubjects();
-    fs.writeFileSync(subjectsFile, JSON.stringify({ version: 1, subjects: initial }, null, 2), { mode: 0o600 });
-    return initial;
-  }
-  const stored = JSON.parse(fs.readFileSync(subjectsFile, 'utf8'));
-  if (stored?.version !== 1 || !Array.isArray(stored.subjects)) {
-    throw new Error(`Invalid subject store format at ${subjectsFile}.`);
-  }
-  for (const subject of stored.subjects) {
-    if (!subject.id || !subject.name || !subject.passwordSalt || !subject.passwordHash) {
-      throw new Error(`Invalid subject record in ${subjectsFile}.`);
-    }
-  }
-  return stored.subjects;
-}
-
-const subjects = readSubjects();
-let credentialStoreChanged = false;
-for (const seeded of seedSubjects) {
-  const subject = subjects.find((item) => item.id === seeded.id);
-  if (!subject) continue;
-  const configuredPassword = process.env[`${seeded.name.toUpperCase()}_PASSWORD`];
-  if (configuredPassword && subject.credentialSource !== 'admin-managed') {
-    Object.assign(subject, hashPassword(configuredPassword), { credentialSource: 'environment' });
-    credentialStoreChanged = true;
-  } else if (!subject.credentialSource) {
-    subject.credentialSource = 'development-default';
-    credentialStoreChanged = true;
-  }
-}
-if (credentialStoreChanged) saveSubjects();
-const adminUsername = process.env.ADMIN_USERNAME || 'admin';
-const adminCredentials = hashPassword(process.env.ADMIN_PASSWORD || 'admin1234');
 
 function publicSubject(subject) {
   return {
     id: subject.id,
     name: subject.name,
     title: subject.title,
-    hasPdf: Boolean(subject.pdfFile),
-    pdfFilename: subject.pdfOriginalName || null,
-    pdfUploadedAt: subject.pdfUploadedAt || null
+    hasPdf: Boolean(subject.pdf_file),
+    pdfFilename: subject.pdf_filename || null,
+    pdfUploadedAt: subject.pdf_uploaded_at || null
   };
 }
 
-function findSubject(id) {
-  return subjects.find((subject) => subject.id === id);
+function asyncRoute(handler) {
+  return (req, res, next) => Promise.resolve(handler(req, res, next)).catch(next);
 }
 
-function subjectByName(name) {
+async function findSubject(id) {
+  return querySupabase(getSupabaseDatabase().from(subjectsTable).select('*').eq('id', id).maybeSingle());
+}
+
+async function subjectByName(name) {
   const normalized = name.trim().toLocaleLowerCase('en');
+  const subjects = await querySupabase(getSupabaseDatabase().from(subjectsTable).select('*'));
   return subjects.find((subject) =>
     subject.name.toLocaleLowerCase('en') === normalized || subject.id.toLocaleLowerCase('en') === normalized
-  );
+  ) || null;
 }
 
-function regenerateSession(req, res, next, values) {
+function regenerateSession(req, res, next, values, subject = null) {
   req.session.regenerate((error) => {
     if (error) return next(error);
     Object.assign(req.session, values);
     req.session.save((saveError) => {
       if (saveError) return next(saveError);
       res.json(values.subjectId
-        ? { authenticated: true, subject: publicSubject(findSubject(values.subjectId)) }
+        ? { authenticated: true, subject: publicSubject(subject) }
         : { authenticated: true, admin: true });
     });
   });
@@ -161,13 +172,14 @@ function requireAdmin(req, res, next) {
 }
 
 function requireSubject(req, res, next) {
-  const subject = findSubject(req.params.id);
-  if (!subject) return res.status(404).json({ error: 'Subject not found.' });
-  if (req.session.subjectId !== subject.id) {
-    return res.status(401).json({ error: 'Sign in to this subject to view its journal.' });
-  }
-  req.subject = subject;
-  next();
+  findSubject(req.params.id).then((subject) => {
+    if (!subject) return res.status(404).json({ error: 'Subject not found.' });
+    if (req.session.subjectId !== subject.id) {
+      return res.status(401).json({ error: 'Sign in to this subject to view its journal.' });
+    }
+    req.subject = subject;
+    next();
+  }).catch(next);
 }
 
 const loginLimiter = rateLimit({
@@ -239,40 +251,52 @@ app.use('/monaco/vs', express.static(
   path.join(root, 'node_modules', 'monaco-editor', 'min', 'vs'),
   { maxAge: '1d', immutable: true }
 ));
+app.use('/api', asyncRoute(async (_req, _res, next) => {
+  await ensureDatabase();
+  next();
+}));
 
-app.get('/api/session', (req, res) => {
+app.get('/api/session', asyncRoute(async (req, res) => {
   res.set('Cache-Control', 'no-store');
-  const subject = req.session.subjectId ? findSubject(req.session.subjectId) : null;
+  const subject = req.session.subjectId ? await findSubject(req.session.subjectId) : null;
   res.json({
     authenticated: Boolean(subject),
     subject: subject ? publicSubject(subject) : null,
     adminAuthenticated: req.session.adminAuthenticated === true
   });
-});
+}));
 
-app.get('/api/subjects', (_req, res) => {
+app.get('/api/subjects', asyncRoute(async (_req, res) => {
   res.set('Cache-Control', 'no-store');
+  const subjects = await querySupabase(getSupabaseDatabase().from(subjectsTable).select('*').order('name'));
   res.json({ subjects: subjects.map(publicSubject) });
-});
+}));
 
-app.post('/api/login', loginLimiter, (req, res, next) => {
+app.post('/api/login', loginLimiter, asyncRoute(async (req, res, next) => {
   const name = typeof req.body?.subject === 'string' ? req.body.subject.trim() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  const subject = subjectByName(name);
+  const subject = await subjectByName(name);
   if (!subject || !verifyPassword(password, subject)) {
     return res.status(401).json({ error: 'Incorrect subject name or password.' });
   }
-  regenerateSession(req, res, next, { subjectId: subject.id });
-});
+  regenerateSession(req, res, next, { subjectId: subject.id }, subject);
+}));
 
-app.post('/api/admin/login', adminLoginLimiter, (req, res, next) => {
-  const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+app.post('/api/admin/login', adminLoginLimiter, asyncRoute(async (req, res, next) => {
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  if (username.toLocaleLowerCase('en') !== adminUsername.toLocaleLowerCase('en') || !verifyPassword(password, adminCredentials)) {
-    return res.status(401).json({ error: 'Incorrect administrator name or password.' });
+  const configuredEmail = getSupabaseAdminEmail();
+  let authenticated = false;
+  if (email && email.toLocaleLowerCase('en') === configuredEmail.toLocaleLowerCase('en')) {
+    const { data, error } = await createSupabaseAuthClient().auth.signInWithPassword({ email, password });
+    if (error && error.status !== 400 && error.status !== 401) throw error;
+    authenticated = !error && data.user?.email?.toLocaleLowerCase('en') === configuredEmail.toLocaleLowerCase('en');
+  }
+  if (!authenticated) {
+    return res.status(401).json({ error: 'Incorrect administrator email or password.' });
   }
   regenerateSession(req, res, next, { adminAuthenticated: true });
-});
+}));
 
 app.post('/api/logout', (req, res, next) => {
   req.session.destroy((error) => {
@@ -282,12 +306,13 @@ app.post('/api/logout', (req, res, next) => {
   });
 });
 
-app.get('/api/admin/subjects', requireAdmin, (_req, res) => {
+app.get('/api/admin/subjects', requireAdmin, asyncRoute(async (_req, res) => {
   res.set('Cache-Control', 'no-store');
+  const subjects = await querySupabase(getSupabaseDatabase().from(subjectsTable).select('*').order('name'));
   res.json({ subjects: subjects.map(publicSubject), maxPdfBytes: maxPdfSize, uploadMode: 'multipart' });
-});
+}));
 
-app.post('/api/admin/subjects', requireAdmin, (req, res) => {
+app.post('/api/admin/subjects', requireAdmin, asyncRoute(async (req, res) => {
   const name = typeof req.body?.name === 'string' ? req.body.name.trim() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   if (name.length < 2 || name.length > 48 || !/^[\p{L}\p{N}][\p{L}\p{N} .&()_-]*$/u.test(name)) {
@@ -298,53 +323,44 @@ app.post('/api/admin/subjects', requireAdmin, (req, res) => {
   }
   const id = name.normalize('NFKD').replace(/[\u0300-\u036f]/g, '').toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '');
   if (!id) return res.status(400).json({ error: 'Subject name must include a letter or number.' });
-  if (subjects.some((subject) => subject.name.toLocaleLowerCase('en') === name.toLocaleLowerCase('en') || subject.id === id)) {
+  if (await subjectByName(name) || await findSubject(id)) {
     return res.status(409).json({ error: 'A subject with that name already exists.' });
   }
-  const subject = {
+  const credentials = hashPassword(password);
+  const record = {
     id,
     name,
     title: name,
-    pdfFile: null,
-    pdfLocation: null,
-    pdfOriginalName: null,
-    pdfUploadedAt: null,
-    credentialSource: 'admin-managed',
-    ...hashPassword(password)
+    password_salt: credentials.passwordSalt,
+    password_hash: credentials.passwordHash,
+    credential_source: 'admin-managed'
   };
-  subjects.push(subject);
   try {
-    saveSubjects();
+    const subject = await querySupabase(getSupabaseDatabase().from(subjectsTable).insert(record).select('*').single());
+    res.status(201).json({ subject: publicSubject(subject) });
   } catch (error) {
-    subjects.pop();
+    if (error.code === '23505') return res.status(409).json({ error: 'A subject with that name already exists.' });
     throw error;
   }
-  res.status(201).json({ subject: publicSubject(subject) });
-});
+}));
 
-app.put('/api/admin/subjects/:id/password', requireAdmin, (req, res) => {
-  const subject = findSubject(req.params.id);
+app.put('/api/admin/subjects/:id/password', requireAdmin, asyncRoute(async (req, res) => {
+  const subject = await findSubject(req.params.id);
   if (!subject) return res.status(404).json({ error: 'Subject not found.' });
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
   if (password.length < 8 || password.length > 1024) {
     return res.status(400).json({ error: 'Subject passwords must be at least 8 characters.' });
   }
-  const previous = {
-    passwordSalt: subject.passwordSalt,
-    passwordHash: subject.passwordHash,
-    credentialSource: subject.credentialSource
-  };
-  Object.assign(subject, hashPassword(password), { credentialSource: 'admin-managed' });
-  try {
-    saveSubjects();
-  } catch (error) {
-    Object.assign(subject, previous);
-    throw error;
-  }
+  const credentials = hashPassword(password);
+  await querySupabase(getSupabaseDatabase().from(subjectsTable).update({
+    password_salt: credentials.passwordSalt,
+    password_hash: credentials.passwordHash,
+    credential_source: 'admin-managed'
+  }).eq('id', subject.id));
   res.json({ ok: true });
-});
+}));
 
-app.post('/api/admin/pdfs', requireAdmin, upload.single('pdf'), (req, res, next) => {
+app.post('/api/admin/pdfs', requireAdmin, upload.single('pdf'), asyncRoute(async (req, res, next) => {
   if (!req.file) return res.status(400).json({ error: 'Choose a PDF file to upload.' });
   const signature = fs.readFileSync(req.file.path).subarray(0, 5).toString('ascii');
   if (signature !== '%PDF-') {
@@ -352,67 +368,54 @@ app.post('/api/admin/pdfs', requireAdmin, upload.single('pdf'), (req, res, next)
     return res.status(415).json({ error: 'The selected file does not have a valid PDF signature.' });
   }
   const subjectName = typeof req.body?.subjectName === 'string' ? req.body.subjectName.trim() : '';
-  const subject = subjectByName(subjectName);
+  const subject = await subjectByName(subjectName);
   if (!subject) {
     fs.unlinkSync(req.file.path);
     return res.status(404).json({ error: 'Subject not found. Add the subject before uploading its PDF.' });
   }
 
-  const previousPdf = subject.pdfLocation === 'uploads' ? subject.pdfFile : null;
-  const previousRecord = {
-    pdfFile: subject.pdfFile,
-    pdfLocation: subject.pdfLocation,
-    pdfOriginalName: subject.pdfOriginalName,
-    pdfUploadedAt: subject.pdfUploadedAt
-  };
-  subject.pdfFile = req.file.filename;
-  subject.pdfLocation = 'uploads';
-  subject.pdfOriginalName = path.basename(req.file.originalname).slice(0, 255);
-  subject.pdfUploadedAt = new Date().toISOString();
+  const previousPdf = typeof subject.pdf_path === 'string' && subject.pdf_path.startsWith('uploads/')
+    ? path.join(uploadsPath, path.basename(subject.pdf_path))
+    : null;
+  const pdfFilename = path.basename(req.file.originalname).slice(0, 255);
+  let updated;
   try {
-    saveSubjects();
+    updated = await querySupabase(getSupabaseDatabase().from(subjectsTable).update({
+      pdf_path: `uploads/${req.file.filename}`,
+      pdf_filename: pdfFilename,
+      pdf_uploaded_at: new Date().toISOString()
+    }).eq('id', subject.id).select('*').single());
   } catch (error) {
-    Object.assign(subject, previousRecord);
     fs.unlinkSync(req.file.path);
-    return next(error);
-  }
-  if (previousPdf) {
-    const oldPath = path.join(uploadsPath, path.basename(previousPdf));
-    if (oldPath !== req.file.path && fs.existsSync(oldPath)) fs.unlinkSync(oldPath);
-  }
-  res.status(201).json({ subject: publicSubject(subject) });
-});
-
-app.delete('/api/admin/subjects/:id/pdf', requireAdmin, (req, res) => {
-  const subject = findSubject(req.params.id);
-  if (!subject) return res.status(404).json({ error: 'Subject not found.' });
-  if (!subject.pdfFile) return res.status(404).json({ error: 'This subject has no PDF to delete.' });
-  const oldPdf = subject.pdfLocation === 'uploads' ? path.join(uploadsPath, path.basename(subject.pdfFile)) : null;
-  const previousRecord = {
-    pdfFile: subject.pdfFile,
-    pdfLocation: subject.pdfLocation,
-    pdfOriginalName: subject.pdfOriginalName,
-    pdfUploadedAt: subject.pdfUploadedAt
-  };
-  subject.pdfFile = null;
-  subject.pdfLocation = null;
-  subject.pdfOriginalName = null;
-  subject.pdfUploadedAt = null;
-  try {
-    saveSubjects();
-  } catch (error) {
-    Object.assign(subject, previousRecord);
     throw error;
   }
+  if (previousPdf && previousPdf !== req.file.path && fs.existsSync(previousPdf)) fs.unlinkSync(previousPdf);
+  res.status(201).json({ subject: publicSubject(updated) });
+}));
+
+app.delete('/api/admin/subjects/:id/pdf', requireAdmin, asyncRoute(async (req, res) => {
+  const subject = await findSubject(req.params.id);
+  if (!subject) return res.status(404).json({ error: 'Subject not found.' });
+  if (!subject.pdf_path) return res.status(404).json({ error: 'This subject has no PDF to delete.' });
+  const oldPdf = subject.pdf_path.startsWith('uploads/')
+    ? path.join(uploadsPath, path.basename(subject.pdf_path))
+    : null;
+  const updated = await querySupabase(getSupabaseDatabase().from(subjectsTable).update({
+    pdf_path: null,
+    pdf_filename: null,
+    pdf_uploaded_at: null
+  }).eq('id', subject.id).select('*').single());
   if (oldPdf && fs.existsSync(oldPdf)) fs.unlinkSync(oldPdf);
-  res.json({ subject: publicSubject(subject) });
-});
+  res.json({ subject: publicSubject(updated) });
+}));
 
 app.get('/api/subjects/:id/pdf', requireSubject, (req, res, next) => {
+  const pdfPath = req.subject.pdf_path;
   const directories = { pdfs: suppliedPdfPath, uploads: uploadsPath };
-  const directory = directories[req.subject.pdfLocation];
-  const filename = req.subject.pdfFile;
-  if (!directory || !filename || path.basename(filename) !== filename) {
+  const location = typeof pdfPath === 'string' ? pdfPath.split('/')[0] : '';
+  const directory = directories[location];
+  const filename = directory ? path.basename(pdfPath) : null;
+  if (!directory || !filename || filename !== pdfPath.slice(`${location}/`.length)) {
     return res.status(404).json({ error: 'A PDF has not been uploaded for this subject.' });
   }
   const file = path.resolve(directory, filename);
@@ -442,7 +445,7 @@ app.use((error, req, res, next) => {
     if (error.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'PDF files must be 25 MB or smaller.' });
     return res.status(400).json({ error: 'The PDF upload could not be processed.' });
   }
-  if (error.status && error.status < 500) return res.status(error.status).json({ error: error.message });
+  if (error.status && error.status < 600) return res.status(error.status).json({ error: error.message });
   console.error(error);
   if (res.headersSent) return next(error);
   res.status(500).json({ error: 'An unexpected server error occurred.' });

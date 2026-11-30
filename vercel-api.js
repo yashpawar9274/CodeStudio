@@ -2,9 +2,12 @@ import crypto from 'node:crypto';
 import { Readable } from 'node:stream';
 import express from 'express';
 import helmet from 'helmet';
-import { neon } from '@neondatabase/serverless';
 import { del, get, issueSignedToken } from '@vercel/blob';
 import { handleUploadPresigned } from '@vercel/blob/client';
+import {
+  createSupabaseAuthClient, getSupabaseAdminEmail, getSupabaseDatabase, loginAttemptsTable,
+  querySupabase, subjectsTable
+} from './supabase.js';
 
 const app = express();
 const isProduction = process.env.NODE_ENV === 'production';
@@ -14,8 +17,6 @@ const sessionCookie = 'codestudio.sid';
 const sessionLifetimeMs = 2 * 60 * 60 * 1000;
 const loginWindowMs = 15 * 60 * 1000;
 const loginFailureLimit = 5;
-const adminCredentials = process.env.ADMIN_PASSWORD ? hashPassword(process.env.ADMIN_PASSWORD) : null;
-const developmentAdminCredentials = isDeployed ? null : hashPassword('admin1234', Buffer.alloc(16, 1));
 const seedSubjects = [
   { id: 'sdn', name: 'SDN', title: 'Software Defined Networking', env: 'SDN_PASSWORD', developmentPassword: '1234' },
   { id: 'nosql', name: 'NoSQL', title: 'NoSQL Technologies', env: 'NOSQL_PASSWORD', developmentPassword: '1234' },
@@ -65,16 +66,7 @@ app.use((req, res, next) => {
   next();
 });
 
-let sqlClient;
 let databaseReady;
-
-function getSql() {
-  if (!process.env.DATABASE_URL) {
-    throw new HttpError(503, 'DATABASE_URL is not configured for this deployment.');
-  }
-  if (!sqlClient) sqlClient = neon(process.env.DATABASE_URL);
-  return sqlClient;
-}
 
 function hashPassword(password, salt = crypto.randomBytes(16)) {
   return {
@@ -97,10 +89,11 @@ function assertEnvironment() {
     throw new HttpError(503, 'SESSION_SECRET must contain at least 32 characters.');
   }
   if (isDeployed) {
-    for (const name of ['ADMIN_USERNAME', 'ADMIN_PASSWORD', 'SDN_PASSWORD', 'NOSQL_PASSWORD', 'ASIP_PASSWORD']) {
+    for (const name of ['SUPABASE_URL', 'SUPABASE_ANON_KEY', 'SUPABASE_SERVICE_ROLE_KEY', 'SUPABASE_ADMIN_EMAIL',
+      'SDN_PASSWORD', 'NOSQL_PASSWORD', 'ASIP_PASSWORD']) {
       if (!process.env[name]) throw new HttpError(503, `${name} is not configured for this deployment.`);
     }
-    for (const name of ['ADMIN_PASSWORD', 'SDN_PASSWORD', 'NOSQL_PASSWORD', 'ASIP_PASSWORD']) {
+    for (const name of ['SDN_PASSWORD', 'NOSQL_PASSWORD', 'ASIP_PASSWORD']) {
       if (process.env[name].length < 12) {
         throw new HttpError(503, `${name} must contain at least 12 characters in production.`);
       }
@@ -110,51 +103,31 @@ function assertEnvironment() {
 
 async function ensureDatabase() {
   assertEnvironment();
-  const sql = getSql();
+  const database = getSupabaseDatabase();
   if (!databaseReady) {
     databaseReady = (async () => {
-      await sql`
-        CREATE TABLE IF NOT EXISTS codestudio_subjects (
-          id text PRIMARY KEY,
-          name text NOT NULL,
-          title text NOT NULL,
-          password_salt text NOT NULL,
-          password_hash text NOT NULL,
-          credential_source text NOT NULL,
-          pdf_path text,
-          pdf_filename text,
-          pdf_uploaded_at timestamptz
-        )
-      `;
-      await sql`CREATE UNIQUE INDEX IF NOT EXISTS codestudio_subjects_name_lower_idx ON codestudio_subjects (lower(name))`;
-      await sql`
-        CREATE TABLE IF NOT EXISTS codestudio_login_attempts (
-          attempt_key text PRIMARY KEY,
-          failures integer NOT NULL,
-          window_started_at timestamptz NOT NULL
-        )
-      `;
-
+      const seeds = [];
       for (const seed of seedSubjects) {
         const password = process.env[seed.env] || (isDeployed ? '' : seed.developmentPassword);
         if (!password) throw new HttpError(503, `${seed.env} is required to initialize the subject database.`);
         const hashed = hashPassword(password);
-        await sql`
-          INSERT INTO codestudio_subjects
-            (id, name, title, password_salt, password_hash, credential_source)
-          VALUES
-            (${seed.id}, ${seed.name}, ${seed.title}, ${hashed.passwordSalt}, ${hashed.passwordHash},
-             ${process.env[seed.env] ? 'environment' : 'development-default'})
-          ON CONFLICT (id) DO NOTHING
-        `;
+        seeds.push({
+          id: seed.id,
+          name: seed.name,
+          title: seed.title,
+          password_salt: hashed.passwordSalt,
+          password_hash: hashed.passwordHash,
+          credential_source: process.env[seed.env] ? 'environment' : 'development-default'
+        });
       }
+      await querySupabase(database.from(subjectsTable).upsert(seeds, { onConflict: 'id', ignoreDuplicates: true }));
     })().catch((error) => {
       databaseReady = null;
       throw error;
     });
   }
   await databaseReady;
-  return sql;
+  return database;
 }
 
 function asyncRoute(handler) {
@@ -219,19 +192,17 @@ function publicSubject(subject) {
 }
 
 async function getSubject(id) {
-  const [subject] = await getSql()`SELECT * FROM codestudio_subjects WHERE id = ${id}`;
-  return subject || null;
+  return querySupabase(getSupabaseDatabase().from(subjectsTable).select('*').eq('id', id).maybeSingle());
 }
 
 async function getSubjectByName(name) {
   const normalized = name.trim();
   if (!normalized) return null;
-  const [subject] = await getSql()`
-    SELECT * FROM codestudio_subjects
-    WHERE lower(name) = lower(${normalized}) OR lower(id) = lower(${normalized})
-    LIMIT 1
-  `;
-  return subject || null;
+  const subjects = await querySupabase(getSupabaseDatabase().from(subjectsTable).select('*'));
+  const search = normalized.toLocaleLowerCase('en');
+  return subjects.find((subject) =>
+    subject.name.toLocaleLowerCase('en') === search || subject.id.toLocaleLowerCase('en') === search
+  ) || null;
 }
 
 function loginAttemptKey(req, kind) {
@@ -240,33 +211,18 @@ function loginAttemptKey(req, kind) {
 }
 
 async function isRateLimited(key) {
-  const [row] = await getSql()`
-    SELECT failures, window_started_at FROM codestudio_login_attempts WHERE attempt_key = ${key}
-  `;
+  const row = await querySupabase(getSupabaseDatabase().from(loginAttemptsTable)
+    .select('failures, window_started_at').eq('attempt_key', key).maybeSingle());
   return Boolean(row && row.failures >= loginFailureLimit &&
     Date.now() - new Date(row.window_started_at).getTime() < loginWindowMs);
 }
 
 async function recordFailedLogin(key) {
-  const sql = getSql();
-  await sql`
-    INSERT INTO codestudio_login_attempts (attempt_key, failures, window_started_at)
-    VALUES (${key}, 1, now())
-    ON CONFLICT (attempt_key) DO UPDATE SET
-      failures = CASE
-        WHEN codestudio_login_attempts.window_started_at < now() - interval '15 minutes' THEN 1
-        ELSE codestudio_login_attempts.failures + 1
-      END,
-      window_started_at = CASE
-        WHEN codestudio_login_attempts.window_started_at < now() - interval '15 minutes' THEN now()
-        ELSE codestudio_login_attempts.window_started_at
-      END
-  `;
-  await sql`DELETE FROM codestudio_login_attempts WHERE window_started_at < now() - interval '1 day'`;
+  await querySupabase(getSupabaseDatabase().rpc('record_codestudio_login_failure', { p_attempt_key: key }));
 }
 
 async function clearFailedLogins(key) {
-  await getSql()`DELETE FROM codestudio_login_attempts WHERE attempt_key = ${key}`;
+  await querySupabase(getSupabaseDatabase().from(loginAttemptsTable).delete().eq('attempt_key', key));
 }
 
 function sanitizeFilename(filename) {
@@ -327,7 +283,7 @@ app.get('/session', asyncRoute(async (req, res) => {
 
 app.get('/subjects', asyncRoute(async (_req, res) => {
   res.set('Cache-Control', 'no-store');
-  const subjects = await getSql()`SELECT * FROM codestudio_subjects ORDER BY name`;
+  const subjects = await querySupabase(getSupabaseDatabase().from(subjectsTable).select('*').order('name'));
   res.json({ subjects: subjects.map(publicSubject) });
 }));
 
@@ -353,14 +309,18 @@ app.post('/admin/login', asyncRoute(async (req, res) => {
   if (await isRateLimited(key)) {
     return res.status(429).json({ error: 'Too many failed administrator sign-in attempts. Try again in 15 minutes.' });
   }
-  const username = typeof req.body?.username === 'string' ? req.body.username.trim() : '';
+  const email = typeof req.body?.email === 'string' ? req.body.email.trim() : '';
   const password = typeof req.body?.password === 'string' ? req.body.password : '';
-  const adminUsername = process.env.ADMIN_USERNAME || 'admin';
-  const usernameMatches = username.toLocaleLowerCase('en') === adminUsername.toLocaleLowerCase('en');
-  const credentials = adminCredentials || developmentAdminCredentials;
-  if (!credentials || !usernameMatches || !verifyPassword(password, credentials)) {
+  const configuredEmail = getSupabaseAdminEmail();
+  let authenticated = false;
+  if (email && email.toLocaleLowerCase('en') === configuredEmail.toLocaleLowerCase('en')) {
+    const { data, error } = await createSupabaseAuthClient().auth.signInWithPassword({ email, password });
+    if (error && error.status !== 400 && error.status !== 401) throw error;
+    authenticated = !error && data.user?.email?.toLocaleLowerCase('en') === configuredEmail.toLocaleLowerCase('en');
+  }
+  if (!authenticated) {
     await recordFailedLogin(key);
-    return res.status(401).json({ error: 'Incorrect administrator name or password.' });
+    return res.status(401).json({ error: 'Incorrect administrator email or password.' });
   }
   await clearFailedLogins(key);
   writeSession(req, res, { adminAuthenticated: true });
@@ -379,7 +339,7 @@ app.post('/logout', (req, res) => {
 
 app.get('/admin/subjects', requireAdmin, asyncRoute(async (_req, res) => {
   res.set('Cache-Control', 'no-store');
-  const subjects = await getSql()`SELECT * FROM codestudio_subjects ORDER BY name`;
+  const subjects = await querySupabase(getSupabaseDatabase().from(subjectsTable).select('*').order('name'));
   res.json({ subjects: subjects.map(publicSubject), maxPdfBytes, uploadMode: 'vercel-blob' });
 }));
 
@@ -398,13 +358,14 @@ app.post('/admin/subjects', requireAdmin, asyncRoute(async (req, res) => {
   if (existing || await getSubject(id)) return res.status(409).json({ error: 'A subject with that name already exists.' });
   const hashed = hashPassword(password);
   try {
-    const [subject] = await getSql()`
-      INSERT INTO codestudio_subjects
-        (id, name, title, password_salt, password_hash, credential_source)
-      VALUES
-        (${id}, ${name}, ${name}, ${hashed.passwordSalt}, ${hashed.passwordHash}, 'admin-managed')
-      RETURNING *
-    `;
+    const subject = await querySupabase(getSupabaseDatabase().from(subjectsTable).insert({
+      id,
+      name,
+      title: name,
+      password_salt: hashed.passwordSalt,
+      password_hash: hashed.passwordHash,
+      credential_source: 'admin-managed'
+    }).select('*').single());
     res.status(201).json({ subject: publicSubject(subject) });
   } catch (error) {
     if (error.code === '23505') return res.status(409).json({ error: 'A subject with that name already exists.' });
@@ -420,11 +381,11 @@ app.put('/admin/subjects/:id/password', requireAdmin, asyncRoute(async (req, res
     return res.status(400).json({ error: 'Subject passwords must be at least 8 characters.' });
   }
   const hashed = hashPassword(password);
-  await getSql()`
-    UPDATE codestudio_subjects
-    SET password_salt = ${hashed.passwordSalt}, password_hash = ${hashed.passwordHash}, credential_source = 'admin-managed'
-    WHERE id = ${subject.id}
-  `;
+  await querySupabase(getSupabaseDatabase().from(subjectsTable).update({
+    password_salt: hashed.passwordSalt,
+    password_hash: hashed.passwordHash,
+    credential_source: 'admin-managed'
+  }).eq('id', subject.id));
   res.json({ ok: true });
 }));
 
@@ -493,12 +454,11 @@ app.post('/admin/pdfs/finalize', requireAdmin, asyncRoute(async (req, res) => {
     await del(pathname, { access: 'private' });
     return res.status(415).json({ error: 'The selected file is too large or does not have a valid PDF signature.' });
   }
-  const [updated] = await getSql()`
-    UPDATE codestudio_subjects
-    SET pdf_path = ${pathname}, pdf_filename = ${filename}, pdf_uploaded_at = now()
-    WHERE id = ${subjectId}
-    RETURNING *
-  `;
+  const updated = await querySupabase(getSupabaseDatabase().from(subjectsTable).update({
+    pdf_path: pathname,
+    pdf_filename: filename,
+    pdf_uploaded_at: new Date().toISOString()
+  }).eq('id', subjectId).select('*').single());
   if (subject.pdf_path && subject.pdf_path !== pathname) {
     await del(subject.pdf_path, { access: 'private' });
   }
@@ -509,12 +469,11 @@ app.delete('/admin/subjects/:id/pdf', requireAdmin, asyncRoute(async (req, res) 
   const subject = await getSubject(req.params.id);
   if (!subject) return res.status(404).json({ error: 'Subject not found.' });
   if (!subject.pdf_path) return res.status(404).json({ error: 'This subject has no PDF to delete.' });
-  const [updated] = await getSql()`
-    UPDATE codestudio_subjects
-    SET pdf_path = NULL, pdf_filename = NULL, pdf_uploaded_at = NULL
-    WHERE id = ${subject.id}
-    RETURNING *
-  `;
+  const updated = await querySupabase(getSupabaseDatabase().from(subjectsTable).update({
+    pdf_path: null,
+    pdf_filename: null,
+    pdf_uploaded_at: null
+  }).eq('id', subject.id).select('*').single());
   await del(subject.pdf_path, { access: 'private' });
   res.json({ subject: publicSubject(updated) });
 }));
@@ -543,6 +502,7 @@ app.use((_req, res) => res.status(404).json({ error: 'API route not found.' }));
 app.use((error, _req, res, next) => {
   if (error instanceof HttpError) return res.status(error.status).json({ error: error.message });
   if (error.code === 'LIMIT_FILE_SIZE') return res.status(413).json({ error: 'PDF files must be 25 MB or smaller.' });
+  if (error.status && error.status < 600) return res.status(error.status).json({ error: error.message });
   console.error(error);
   if (res.headersSent) return next(error);
   res.status(500).json({ error: 'An unexpected server error occurred.' });

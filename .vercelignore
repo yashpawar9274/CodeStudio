@@ -1,0 +1,6 @@
+.env
+.env.*
+private/data/**
+private/uploads/**
+private/pdfs/**
+node_modules/**

@@ -148,7 +148,7 @@ export default function AdminPanel({ onBack, onLogout, onSubjectsChange }) {
   }
 
   async function deletePdf(subject) {
-    if (!window.confirm(`Remove the current public PDF for ${subject.name}? Older versions may remain accessible in the public GitHub commit history.`)) return;
+    if (!window.confirm(`Remove the private PDF for ${subject.name}?`)) return;
     setPageError('');
     setBusySubject(subject.id);
     try {
@@ -173,7 +173,7 @@ export default function AdminPanel({ onBack, onLogout, onSubjectsChange }) {
           <div>
             <div className="eyebrow">JOURNAL ADMINISTRATION</div>
             <h1>PDF library</h1>
-            <p>Manage the public journals. Publishing commits each PDF to GitHub for everyone to access.</p>
+            <p>Manage private journal PDFs. Only signed-in administrators can view them.</p>
           </div>
           <button className="button button-primary upload-launch" onClick={() => openUploader()}><Upload size={15} /> Upload PDF</button>
         </div>
@@ -196,7 +196,7 @@ export default function AdminPanel({ onBack, onLogout, onSubjectsChange }) {
                 </div>
                 <div className="admin-subject-actions">
                   <button className="button subject-action" onClick={() => openUploader(subject.name)}><Upload size={13} /> {subject.hasPdf ? 'Replace' : 'Upload PDF'}</button>
-                  {subject.hasPdf && <a className="button subject-action" href={subject.pdfUrl} target="_blank" rel="noreferrer">View public PDF</a>}
+                  {subject.hasPdf && <a className="button subject-action" href={subject.pdfUrl} target="_blank" rel="noreferrer">View PDF</a>}
                   {subject.hasPdf && <button className="icon-button danger-icon" aria-label={`Delete ${subject.name} PDF`} title="Delete PDF" disabled={busySubject === subject.id} onClick={() => deletePdf(subject)}><Trash2 size={15} /></button>}
                 </div>
               </article>
@@ -215,16 +215,16 @@ export default function AdminPanel({ onBack, onLogout, onSubjectsChange }) {
             {addStatus && <div className="inline-success"><Check size={14} /> {addStatus}</div>}
           </form>
         </section>
-        <p className="admin-security-note"><LockKeyhole size={12} /> Uploaded PDFs are published in the public GitHub repository and are available without signing in.</p>
+        <p className="admin-security-note"><LockKeyhole size={12} /> PDFs are stored privately and require an administrator session to view.</p>
       </div>
 
       {uploadOpen && <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && !uploading && setUploadOpen(false)}>
         <section className="upload-modal" role="dialog" aria-modal="true" aria-labelledby="upload-title">
           <button className="icon-button modal-close" type="button" disabled={uploading} onClick={() => setUploadOpen(false)} aria-label="Close upload"><X size={17} /></button>
           <div className="modal-icon"><FilePlus2 size={19} /></div>
-          <div className="eyebrow">PUBLIC GITHUB STORAGE</div>
+          <div className="eyebrow">PRIVATE PDF STORAGE</div>
           <h2 id="upload-title">Upload a PDF</h2>
-          <p className="modal-description">Choose a journal and select a PDF. Uploading publishes it to GitHub, where anyone can view and download it.</p>
+          <p className="modal-description">Choose a journal and select a PDF. Only signed-in administrators can view uploaded files.</p>
           <form onSubmit={submitUpload}>
             <label htmlFor="upload-subject-name">Journal name</label>
             <input id="upload-subject-name" list="available-subjects" value={uploadSubject} onChange={(event) => setUploadSubject(event.target.value)} placeholder="Enter an existing journal name" required />

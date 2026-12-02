@@ -4,4 +4,4 @@ node_modules/
 dist/
 private/data/
 private/uploads/
-private/pdfs/*.pdf
+private/pdfs/

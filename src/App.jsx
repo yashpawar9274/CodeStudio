@@ -49,31 +49,33 @@ function printable(value) {
   }
 }
 
-function JournalLibraryModal({ onClose, onSelect, subjects }) {
+function JournalLibraryModal({ adminAuthenticated, onAdminSignIn, onClose, onSelect, subjects }) {
   return (
     <div className="modal-backdrop" onMouseDown={(event) => event.target === event.currentTarget && onClose()}>
       <section className="login-modal journal-library-modal" role="dialog" aria-modal="true" aria-labelledby="library-title">
         <button className="icon-button modal-close" type="button" onClick={onClose} aria-label="Close journal library"><X size={17} /></button>
         <div className="modal-icon"><FileText size={20} /></div>
-        <div className="eyebrow">PUBLIC JOURNAL LIBRARY</div>
+        <div className="eyebrow">ADMIN-ONLY JOURNAL LIBRARY</div>
         <h2 id="library-title">Browse journals</h2>
-        <p className="modal-description">These PDFs are public and can be opened by anyone.</p>
+        <p className="modal-description">Sign in as an administrator to view or download journal PDFs.</p>
         <div className="journal-library-list">
           {subjects.length === 0 && <p className="journal-library-empty">No journals are available yet.</p>}
           {subjects.map((subject) => (
-            <button className="journal-library-item" key={subject.id} disabled={!subject.hasPdf} onClick={() => onSelect(subject)}>
+            <button className="journal-library-item" key={subject.id} disabled={!subject.hasPdf || !adminAuthenticated} onClick={() => onSelect(subject)}>
               <span><b>{subject.name}</b><small>{subject.title}</small></span>
-              <span>{subject.hasPdf ? 'Open PDF' : 'Not published'}</span>
+              <span>{!subject.hasPdf ? 'Not uploaded' : adminAuthenticated ? 'Open PDF' : 'Admin sign-in required'}</span>
             </button>
           ))}
         </div>
+        {!adminAuthenticated && <button className="button button-primary" onClick={onAdminSignIn}>Administrator sign in</button>}
       </section>
     </div>
   );
 }
 
 function AdminLoginModal({ onClose, onSuccess }) {
-  const [pin, setPin] = useState('');
+  const [email, setEmail] = useState('');
+  const [password, setPassword] = useState('');
   const [error, setError] = useState('');
   const [busy, setBusy] = useState(false);
 
@@ -86,7 +88,7 @@ function AdminLoginModal({ onClose, onSuccess }) {
         method: 'POST',
         credentials: 'same-origin',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ pin })
+        body: JSON.stringify({ email, password })
       });
       const body = await response.json().catch(() => null);
       if (!body || typeof body !== 'object' || Array.isArray(body)) {
@@ -94,6 +96,7 @@ function AdminLoginModal({ onClose, onSuccess }) {
       }
       if (!response.ok) throw new Error(body.error || 'Unable to sign in as administrator.');
       if (body.authenticated !== true) throw new Error('The admin API returned an unexpected response. Check the server deployment.');
+      setPassword('');
       onSuccess();
     } catch (loginError) {
       setError(loginError.message);
@@ -109,14 +112,16 @@ function AdminLoginModal({ onClose, onSuccess }) {
         <div className="modal-icon"><KeyRound size={20} /></div>
         <div className="eyebrow">ADMIN ACCESS</div>
         <h2 id="admin-login-title">Administrator sign in</h2>
-        <p className="modal-description">Enter the administrator PIN to publish public PDF journals.</p>
+        <p className="modal-description">Use the administrator account configured for this application.</p>
         <form onSubmit={submit}>
-          <label htmlFor="admin-pin">Admin PIN</label>
-          <input id="admin-pin" type="password" inputMode="numeric" pattern="[0-9]{6}" maxLength={6} autoComplete="one-time-code" value={pin} onChange={(event) => setPin(event.target.value.replace(/\D/g, '').slice(0, 6))} placeholder="6-digit PIN" required />
+          <label htmlFor="admin-email">Admin email</label>
+          <input id="admin-email" type="email" autoComplete="username" maxLength={254} value={email} onChange={(event) => setEmail(event.target.value)} placeholder="admin@example.com" required />
+          <label htmlFor="admin-password">Password</label>
+          <input id="admin-password" type="password" autoComplete="current-password" maxLength={256} value={password} onChange={(event) => setPassword(event.target.value)} required />
           <div className="form-error" aria-live="polite">{error}</div>
-          <div className="modal-actions"><button type="button" className="button button-quiet" onClick={onClose}>Cancel</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? 'Checking…' : 'Continue'} <KeyRound size={15} /></button></div>
+          <div className="modal-actions"><button type="button" className="button button-quiet" onClick={onClose}>Cancel</button><button type="submit" className="button button-primary" disabled={busy}>{busy ? 'Signing in…' : 'Sign in'} <KeyRound size={15} /></button></div>
         </form>
-        <div className="modal-footnote"><LockKeyhole size={12} /> The PIN is verified on the server.</div>
+        <div className="modal-footnote"><LockKeyhole size={12} /> Passwords are verified on the server.</div>
       </section>
     </div>
   );
@@ -424,6 +429,15 @@ export default function App() {
     setAdminLoginOpen(false);
   }
 
+  function openAdminFromLibrary() {
+    setLibraryOpen(false);
+    if (window.location.pathname.replace(/\/+$/, '') !== '/admin') {
+      window.history.pushState({}, '', '/admin');
+    }
+    setShowAdmin(true);
+    setAdminLoginOpen(!adminAuthenticated);
+  }
+
   if (showAdmin && adminAuthenticated) {
     return <AdminPanel onBack={leaveAdmin} onLogout={logout} onSubjectsChange={setSubjects} />;
   }
@@ -448,10 +462,10 @@ export default function App() {
         <div className="top-actions">
           <button className="button reset-button" onClick={resetCode} aria-label="Reset Code"><RotateCcw size={14} /><span>Reset</span></button>
           <button className="button button-run" onClick={runCode}><Play size={14} fill="currentColor" /> <span>Run</span><kbd>Ctrl ↵</kbd></button>
-          <button className="button login-button" onClick={() => setLibraryOpen(true)} title="Browse the public journal library">
+          <button className="button login-button" onClick={() => setLibraryOpen(true)} title="Browse administrator-only journals">
             <FileText size={14} /><span>Journals</span>
           </button>
-          <button className="mobile-login icon-button" onClick={() => setLibraryOpen(true)} aria-label="Browse public journals"><FileText size={16} /></button>
+          <button className="mobile-login icon-button" onClick={() => setLibraryOpen(true)} aria-label="Browse administrator-only journals"><FileText size={16} /></button>
         </div>
       </header>
 
@@ -523,7 +537,7 @@ export default function App() {
         </main>
       </div>
       <footer className="statusbar"><div><span className="status-branch">⌘</span><span>main</span><span><Check size={12} /> 0 errors</span></div><div><span>CodeStudio Workspace</span><span className="status-blue">●</span><span>UTF-8</span><span>© Ready</span></div></footer>
-      {libraryOpen && <JournalLibraryModal subjects={subjects} onClose={() => setLibraryOpen(false)} onSelect={(subject) => { setCurrentSubject(subject); setLibraryOpen(false); setShowJournal(true); }} />}
+      {libraryOpen && <JournalLibraryModal adminAuthenticated={adminAuthenticated} subjects={subjects} onAdminSignIn={openAdminFromLibrary} onClose={() => setLibraryOpen(false)} onSelect={(subject) => { setCurrentSubject(subject); setLibraryOpen(false); setShowJournal(true); }} />}
       {adminLoginOpen && <AdminLoginModal onClose={leaveAdmin} onSuccess={() => { setAdminAuthenticated(true); setAdminLoginOpen(false); setShowAdmin(true); }} />}
     </div>
   );

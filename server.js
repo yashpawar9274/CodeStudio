@@ -2,16 +2,18 @@ import 'dotenv/config';
 import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
-import { Readable } from 'node:stream';
 import { fileURLToPath } from 'node:url';
 import express from 'express';
 import session from 'express-session';
 import helmet from 'helmet';
 import rateLimit from 'express-rate-limit';
 import multer from 'multer';
-import { verifyAdminPin } from './admin-pin.js';
-import { deletePublicPdf, fetchPublicPdf, isPublicPdfPath, maxPdfBytes, uploadPublicPdf } from './github-storage.js';
-import { getSupabaseDatabase, querySupabase, subjectsTable } from './supabase.js';
+import {
+  clearFailedLogins, isLoginRateLimited, loginAttemptKey, provisionAdminAccount,
+  recordFailedLogin, verifyAdminCredentials
+} from './admin-auth.js';
+import { getDatabase, queryDatabase } from './neon.js';
+import { deletePrivatePdf, fetchPrivatePdf, isPrivatePdfPath, savePrivatePdf } from './pdf-storage.js';
 
 const root = path.dirname(fileURLToPath(import.meta.url));
 const app = express();
@@ -21,7 +23,8 @@ const privatePath = path.join(root, 'private');
 const uploadsPath = path.join(privatePath, 'uploads');
 const legacySubjectsFile = path.join(privatePath, 'data', 'subjects.json');
 const clientPath = path.join(root, 'dist');
-const maxPdfSize = maxPdfBytes;
+const maxPdfSize = 25 * 1024 * 1024;
+const subjectsTable = 'codestudio_subjects';
 const seedSubjects = [
   { id: 'sdn', name: 'SDN', title: 'Software Defined Networking' },
   { id: 'nosql', name: 'NoSQL', title: 'NoSQL Technologies' },
@@ -41,7 +44,7 @@ if (isProduction) {
   if (!process.env.SESSION_SECRET || process.env.SESSION_SECRET.length < 32) {
     throw new Error('Production requires a SESSION_SECRET of at least 32 characters.');
   }
-  for (const name of ['SUPABASE_URL', 'SUPABASE_SERVICE_ROLE_KEY', 'ADMIN_PIN', 'GITHUB_TOKEN']) {
+  for (const name of ['DATABASE_URL', 'ADMIN_EMAIL', 'ADMIN_PASSWORD', 'BLOB_READ_WRITE_TOKEN']) {
     if (!process.env[name]) throw new Error(`Production requires ${name} to be configured.`);
   }
 }
@@ -49,10 +52,10 @@ if (isProduction) {
 let databaseReady;
 
 async function ensureDatabase() {
-  const database = getSupabaseDatabase();
+  getDatabase();
   if (!databaseReady) {
     databaseReady = (async () => {
-      const existing = await querySupabase(database.from(subjectsTable).select('id').limit(1));
+      const existing = await queryDatabase(`SELECT id FROM ${subjectsTable} LIMIT 1`);
       if (existing.length === 0 && fs.existsSync(legacySubjectsFile)) {
         const stored = JSON.parse(fs.readFileSync(legacySubjectsFile, 'utf8'));
         if (stored?.version !== 1 || !Array.isArray(stored.subjects)) {
@@ -72,10 +75,25 @@ async function ensureDatabase() {
           };
         });
         if (migrated.length) {
-          await querySupabase(database.from(subjectsTable).upsert(migrated, { onConflict: 'id', ignoreDuplicates: true }));
+          for (const subject of migrated) {
+            await queryDatabase(
+              `INSERT INTO ${subjectsTable} (id, name, title, pdf_path, pdf_filename, pdf_uploaded_at)
+               VALUES ($1, $2, $3, NULL, NULL, NULL)
+               ON CONFLICT (id) DO NOTHING`,
+              [subject.id, subject.name, subject.title]
+            );
+          }
         }
       }
-      await querySupabase(database.from(subjectsTable).upsert(seedSubjects, { onConflict: 'id', ignoreDuplicates: true }));
+      for (const subject of seedSubjects) {
+        await queryDatabase(
+          `INSERT INTO ${subjectsTable} (id, name, title)
+           VALUES ($1, $2, $3)
+           ON CONFLICT (id) DO NOTHING`,
+          [subject.id, subject.name, subject.title]
+        );
+      }
+      await provisionAdminAccount();
     })().catch((error) => {
       databaseReady = null;
       throw error;
@@ -85,14 +103,14 @@ async function ensureDatabase() {
 }
 
 function publicSubject(subject) {
-  const hasPdf = isPublicPdfPath(subject.pdf_path);
+  const hasPdf = isPrivatePdfPath(subject.pdf_path);
   return {
     id: subject.id,
     name: subject.name,
     title: subject.title,
     hasPdf,
-    pdfFilename: subject.pdf_filename || null,
-    pdfUploadedAt: subject.pdf_uploaded_at || null,
+    pdfFilename: hasPdf ? subject.pdf_filename || null : null,
+    pdfUploadedAt: hasPdf ? subject.pdf_uploaded_at || null : null,
     pdfUrl: hasPdf ? `/api/subjects/${encodeURIComponent(subject.id)}/pdf` : null
   };
 }
@@ -102,12 +120,13 @@ function asyncRoute(handler) {
 }
 
 async function findSubject(id) {
-  return querySupabase(getSupabaseDatabase().from(subjectsTable).select('*').eq('id', id).maybeSingle());
+  const rows = await queryDatabase(`SELECT * FROM ${subjectsTable} WHERE id = $1 LIMIT 1`, [id]);
+  return rows[0] || null;
 }
 
 async function subjectByName(name) {
   const normalized = name.trim().toLocaleLowerCase('en');
-  const subjects = await querySupabase(getSupabaseDatabase().from(subjectsTable).select('*'));
+  const subjects = await queryDatabase(`SELECT * FROM ${subjectsTable}`);
   return subjects.find((subject) =>
     subject.name.toLocaleLowerCase('en') === normalized || subject.id.toLocaleLowerCase('en') === normalized
   ) || null;
@@ -204,14 +223,20 @@ app.get('/api/session', asyncRoute(async (req, res) => {
 
 app.get('/api/subjects', asyncRoute(async (_req, res) => {
   res.set('Cache-Control', 'no-store');
-  const subjects = await querySupabase(getSupabaseDatabase().from(subjectsTable).select('*').order('name'));
+  const subjects = await queryDatabase(`SELECT * FROM ${subjectsTable} ORDER BY name`);
   res.json({ subjects: subjects.map(publicSubject) });
 }));
 
 app.post('/api/admin/login', adminLoginLimiter, asyncRoute(async (req, res, next) => {
-  if (!verifyAdminPin(req.body?.pin)) {
-    return res.status(401).json({ error: 'Incorrect administrator PIN.' });
+  const key = loginAttemptKey(req);
+  if (await isLoginRateLimited(key)) {
+    return res.status(429).json({ error: 'Too many failed administrator sign-in attempts. Try again in 15 minutes.' });
   }
+  if (!await verifyAdminCredentials(req.body?.email, req.body?.password)) {
+    await recordFailedLogin(key);
+    return res.status(401).json({ error: 'Incorrect administrator email or password.' });
+  }
+  await clearFailedLogins(key);
   createAdminSession(req, res, next);
 }));
 
@@ -225,7 +250,7 @@ app.post('/api/logout', (req, res, next) => {
 
 app.get('/api/admin/subjects', requireAdmin, asyncRoute(async (_req, res) => {
   res.set('Cache-Control', 'no-store');
-  const subjects = await querySupabase(getSupabaseDatabase().from(subjectsTable).select('*').order('name'));
+  const subjects = await queryDatabase(`SELECT * FROM ${subjectsTable} ORDER BY name`);
   res.json({ subjects: subjects.map(publicSubject), maxPdfBytes: maxPdfSize, uploadMode: 'multipart' });
 }));
 
@@ -245,7 +270,13 @@ app.post('/api/admin/subjects', requireAdmin, asyncRoute(async (req, res) => {
     title: name
   };
   try {
-    const subject = await querySupabase(getSupabaseDatabase().from(subjectsTable).insert(record).select('*').single());
+    const rows = await queryDatabase(
+      `INSERT INTO ${subjectsTable} (id, name, title)
+       VALUES ($1, $2, $3)
+       RETURNING *`,
+      [record.id, record.name, record.title]
+    );
+    const subject = rows[0];
     res.status(201).json({ subject: publicSubject(subject) });
   } catch (error) {
     if (error.code === '23505') return res.status(409).json({ error: 'A subject with that name already exists.' });
@@ -263,12 +294,19 @@ app.post('/api/admin/pdfs', requireAdmin, upload.single('pdf'), asyncRoute(async
   }
   const pdfFilename = path.basename(req.file.originalname).slice(0, 255);
   try {
-    const pdfPath = await uploadPublicPdf(subject, pdfFilename, fs.readFileSync(req.file.path));
-    const updated = await querySupabase(getSupabaseDatabase().from(subjectsTable).update({
-      pdf_path: pdfPath,
-      pdf_filename: pdfFilename,
-      pdf_uploaded_at: new Date().toISOString()
-    }).eq('id', subject.id).select('*').single());
+    const pdfPath = await savePrivatePdf(subject.id, fs.readFileSync(req.file.path));
+    const previousPdfPath = subject.pdf_path;
+    const rows = await queryDatabase(
+      `UPDATE ${subjectsTable}
+       SET pdf_path = $1, pdf_filename = $2, pdf_uploaded_at = now()
+       WHERE id = $3
+       RETURNING *`,
+      [pdfPath, pdfFilename, subject.id]
+    );
+    const updated = rows[0];
+    if (isPrivatePdfPath(previousPdfPath) && previousPdfPath !== pdfPath) {
+      await deletePrivatePdf(previousPdfPath);
+    }
     res.status(201).json({ subject: publicSubject(updated) });
   } finally {
     if (fs.existsSync(req.file.path)) fs.unlinkSync(req.file.path);
@@ -278,30 +316,32 @@ app.post('/api/admin/pdfs', requireAdmin, upload.single('pdf'), asyncRoute(async
 app.delete('/api/admin/subjects/:id/pdf', requireAdmin, asyncRoute(async (req, res) => {
   const subject = await findSubject(req.params.id);
   if (!subject) return res.status(404).json({ error: 'Subject not found.' });
-  if (!subject.pdf_path) return res.status(404).json({ error: 'This subject has no PDF to delete.' });
-  await deletePublicPdf(subject.pdf_path, subject.name);
-  const updated = await querySupabase(getSupabaseDatabase().from(subjectsTable).update({
-    pdf_path: null,
-    pdf_filename: null,
-    pdf_uploaded_at: null
-  }).eq('id', subject.id).select('*').single());
+  if (!isPrivatePdfPath(subject.pdf_path)) return res.status(404).json({ error: 'This subject has no private PDF to delete.' });
+  await deletePrivatePdf(subject.pdf_path);
+  const rows = await queryDatabase(
+    `UPDATE ${subjectsTable}
+     SET pdf_path = NULL, pdf_filename = NULL, pdf_uploaded_at = NULL
+     WHERE id = $1
+     RETURNING *`,
+    [subject.id]
+  );
+  const updated = rows[0];
   res.json({ subject: publicSubject(updated) });
 }));
 
-app.get('/api/subjects/:id/pdf', asyncRoute(async (req, res, next) => {
+app.get('/api/subjects/:id/pdf', requireAdmin, asyncRoute(async (req, res, next) => {
   const subject = await findSubject(req.params.id);
   if (!subject) return res.status(404).json({ error: 'Subject not found.' });
-  if (!isPublicPdfPath(subject.pdf_path)) {
-    return res.status(404).json({ error: 'A public PDF has not been uploaded for this subject.' });
+  if (!isPrivatePdfPath(subject.pdf_path)) {
+    return res.status(404).json({ error: 'A private PDF has not been uploaded for this subject.' });
   }
-  const response = await fetchPublicPdf(subject.pdf_path);
+  const stream = await fetchPrivatePdf(subject.pdf_path);
   res.set({
-    'Cache-Control': 'public, max-age=300',
+    'Cache-Control': 'private, no-store',
     'Content-Disposition': `inline; filename="${subject.id}-journal.pdf"`,
     'Content-Type': 'application/pdf',
     'X-Content-Type-Options': 'nosniff'
   });
-  const stream = Readable.fromWeb(response.body);
   stream.on('error', next);
   stream.pipe(res);
 }));
